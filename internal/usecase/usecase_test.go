@@ -942,3 +942,61 @@ func mustChipRate(t *testing.T, value int64) valueobject.ChipRate {
 	}
 	return rate
 }
+
+func TestGetSessionPlayersUseCase_OmitsReversedFirstBuyIn(t *testing.T) {
+	store := newFakeStore()
+	now := time.Now()
+	store.sessions["s1"] = entity.RestoreSession("s1", mustChipRate(t, 2), 2, entity.CurrencyRUB, entity.StatusActive, now, nil, false, 200, 20)
+	addPlayer(t, store, "new", "New")
+	addPlayer(t, store, "active", "Active")
+	addPlayer(t, store, "settled", "Settled")
+	add := func(id entity.OperationID, player entity.PlayerID, kind entity.OperationType, chips int64) {
+		t.Helper()
+		op, err := entity.NewOperation(id, string(id), "s1", kind, player, chips, now.Add(time.Duration(len(store.opOrder))*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.saveOperation(t, op)
+	}
+	reverse := func(id entity.OperationID, player entity.PlayerID, target entity.OperationID, chips int64) {
+		t.Helper()
+		op, err := entity.NewReversalOperation(id, string(id), "s1", player, chips, target, now.Add(time.Duration(len(store.opOrder))*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.saveOperation(t, op)
+	}
+	add("new-first", "new", entity.OperationBuyIn, 100)
+	reverse("undo-new", "new", "new-first", 100)
+	add("active-first", "active", entity.OperationBuyIn, 100)
+	add("active-rebuy", "active", entity.OperationBuyIn, 30)
+	reverse("undo-rebuy", "active", "active-rebuy", 30)
+	add("settled-first", "settled", entity.OperationBuyIn, 100)
+	add("settled-close", "settled", entity.OperationCashOut, 20)
+
+	uc := NewGetSessionPlayersUseCase(fakeProjectionRepo{store}, fakePlayerRepo{store}, fakeStatsRepo{}, fakeTxManager{}, fakeSessionRepo{store})
+	players, err := uc.Execute(context.Background(), GetSessionPlayersQuery{SessionID: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(players) != 2 {
+		t.Fatalf("want two players, got %+v", players)
+	}
+	for _, player := range players {
+		switch player.PlayerID {
+		case "active":
+			if !player.InGame || player.BuyIn != 100 {
+				t.Fatalf("undoing a rebuy must keep the original buy-in: %+v", player)
+			}
+		case "settled":
+			if player.InGame || player.CashOut != 20 {
+				t.Fatalf("a player who actually cashed out must remain settled: %+v", player)
+			}
+		default:
+			t.Fatalf("unexpected player: %+v", player)
+		}
+	}
+	if len(store.ops) != 7 {
+		t.Fatal("filtering the roster must not alter the operation history")
+	}
+}

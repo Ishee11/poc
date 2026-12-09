@@ -54,7 +54,7 @@ function pending(kind, overrides = {}) {
   return createPendingCommand({
     kind,
     sessionId: "session-1",
-    playerId: "player-1",
+    playerId: overrides.playerId || "player-1",
     chips,
     requestId,
     sequence: overrides.sequence || 1,
@@ -62,7 +62,7 @@ function pending(kind, overrides = {}) {
     provisionalOperationId: `local-${requestId}`,
     payload: {
       session_id: "session-1",
-      player_id: "player-1",
+      player_id: overrides.playerId || "player-1",
       chips,
       request_id: requestId,
     },
@@ -444,4 +444,38 @@ test("visible projection and replay hook run only after durable commit", async (
     /local storage failed/,
   );
   assert.deepEqual(failedEvents, []);
+});
+
+test("undoing the only buy-in removes the player, online or before sending", () => {
+  const original = baseSnapshot();
+  const { projectionCommand, outboxCommand } = pending("buy_in", {
+    playerId: "new-player",
+    requestId: "first-buy-in",
+  });
+  const projected = projectSessionCommand({
+    ...original,
+    players: [...original.players, { player_id: "new-player", buy_in: 0, cash_out: 0 }],
+  }, projectionCommand);
+  assert.deepEqual(projected.players.map((player) => player.player_id), ["player-1", "new-player"]);
+
+  const cancelled = cancelPendingSessionCommandProjection(projected, { ...outboxCommand, cancelled_at: "2026-08-04T01:02:00Z" });
+  assert.deepEqual(cancelled.players, original.players);
+  assert.equal(cancelled.operations.length, 0);
+
+  const firstBuyIn = { ...projected.operations[0], id: "server-first-buy-in", sync_status: "synced" };
+  const reverse = createPendingReverseCommand({
+    sessionId: "session-1",
+    targetOperationId: firstBuyIn.id,
+    requestId: "undo-first-buy-in",
+    sequence: 2,
+    createdAt: "2026-08-04T01:03:00Z",
+    provisionalOperationId: "local-undo-first-buy-in",
+    payload: { operation_id: firstBuyIn.id, request_id: "undo-first-buy-in" },
+  });
+  const reversed = projectReverseSessionCommand(
+    { ...projected, operations: [firstBuyIn] }, reverse.projectionCommand,
+  );
+  assert.deepEqual(reversed.players, original.players);
+  assert.equal(reversed.session.totalBuyIn, original.session.totalBuyIn);
+  assert.deepEqual(reversed.operations.map(({ type }) => type), ["reversal", "buy_in"]);
 });

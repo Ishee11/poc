@@ -82,6 +82,16 @@ export function retryPolicy(errorKind, status = 0) {
   return RETRY_ACTIONS.RETRY;
 }
 
+// Transport failures do not tell us whether the existing login is valid.
+export function currentUserFromResult(result) {
+  if (result?.status === 401) return { confirmed: true, user: null };
+  const user = result?.body?.user;
+  if (result?.ok && typeof user?.id === "string" && user.id.trim() !== "") {
+    return { confirmed: true, user };
+  }
+  return { confirmed: false };
+}
+
 export function createRequestClient({
   baseURL = "",
   fetchImpl = defaultFetch,

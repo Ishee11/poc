@@ -179,6 +179,7 @@ export async function refreshSessionSnapshot({
   writeSnapshot,
   transformSnapshot = (snapshot) => snapshot,
   onApplied,
+  isCurrentAudience = () => true,
   now = () => new Date().toISOString(),
 }) {
   const token = {
@@ -212,6 +213,7 @@ export async function refreshSessionSnapshot({
     if (isCurrentRefresh(state, token)) state.sessionRefreshStatus = "failed";
     return { status: "failed", snapshot: null, error };
   }
+  if (!isCurrentAudience()) return { status: "stale", snapshot: null, reason: "audience" };
   if (!isCurrentRefresh(state, token)) {
     return { status: "stale", snapshot: null, reason: staleReason(state, token) };
   }
@@ -226,6 +228,7 @@ export async function refreshSessionSnapshot({
     return { status: "failed", snapshot: null, error };
   }
 
+  if (!isCurrentAudience()) return { status: "stale", snapshot: null, reason: "audience" };
   if (!isCurrentRefresh(state, token)) {
     return { status: "stale", snapshot, reason: staleReason(state, token) };
   }

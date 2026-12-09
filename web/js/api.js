@@ -229,6 +229,19 @@ export function getSessionPlayers(sessionId, { guestPlayerId } = {}) {
   return request(`/sessions/players?${sessionAccessParams(sessionId, guestPlayerId)}`);
 }
 
+export function getSessionLedger(sessionId, { guestPlayerId, base, count } = {}) {
+  const params = new URLSearchParams(sessionAccessParams(sessionId, guestPlayerId));
+  if (base) {
+    params.set("base", base);
+    params.set("count", String(count));
+  }
+  return request(`/sessions/ledger?${params}`);
+}
+
+export function tableEventsURL(sessionId, guestPlayerId) {
+  return `/sessions/events?${sessionAccessParams(sessionId, guestPlayerId)}`;
+}
+
 export function getSessionOperations(sessionId, { guestPlayerId } = {}) {
   return request(`/sessions/operations?${sessionAccessParams(sessionId, guestPlayerId)}`);
 }

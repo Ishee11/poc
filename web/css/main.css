@@ -3014,6 +3014,19 @@ th {
     z-index: 20;
 }
 
+/* A message must not move the game controls under the next tap. */
+body[data-screen="session"] #page-notice {
+    position: fixed;
+    top: auto;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: min(546px, calc(100vw - 32px));
+    z-index: 1001;
+    pointer-events: none;
+}
+
 .notice.success {
     border-color: #58d0a7;
     background: #1a3a2e;

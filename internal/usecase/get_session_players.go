@@ -78,6 +78,11 @@ func (uc *GetSessionPlayersUseCase) execute(
 		if err != nil {
 			return nil, err
 		}
+		// The audit trail and historical access remain, but a player with only
+		// reversed operations is not an active or settled row on the game screen.
+		if !found && agg.BuyIn == 0 && agg.CashOut == 0 {
+			continue
+		}
 		inGame := session.Status() == entity.StatusActive && found && lastOpType == entity.OperationBuyIn
 		player, err := uc.playerRepo.GetByID(tx, playerID)
 		if err != nil {

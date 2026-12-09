@@ -36,8 +36,7 @@ import {
 export async function loadPlayers(sessionId) {
   if (!sessionId) return;
 
-  const res = await withLoading("#players-wrap", () =>
-    getSessionPlayers(sessionId, sessionAccessOptions()));
+  const res = await getSessionPlayers(sessionId, sessionAccessOptions());
   if (!res.ok) {
     console.error("loadPlayers failed:", res.text);
     return;
@@ -386,58 +385,194 @@ export async function loadPlayerDetail(
   }
 }
 
+const sessionPlayerLists = new WeakMap();
+
+function sessionPlayerList(wrap) {
+  let list = sessionPlayerLists.get(wrap);
+  if (list) return list;
+
+  list = { sessionId: null, rows: new Map(), pointers: new Set(), animations: new Map(), dirtyOrder: false };
+  sessionPlayerLists.set(wrap, list);
+  bindOpenPlayerButtons(wrap);
+
+  // Reorder only after the click, not between pointerdown and click.
+  wrap.addEventListener("pointerdown", (event) => {
+    list.pointers.add(event.pointerId);
+    for (const animation of list.animations.values()) animation.pause();
+  });
+  const flushOrder = () => window.setTimeout(() => {
+    if (!list.pointers.size) {
+      for (const animation of list.animations.values()) {
+        if (animation.playState === "paused") animation.play();
+      }
+    }
+    if (list.dirtyOrder && wrap.isConnected) renderPlayers();
+  }, 0);
+  const endPointer = (event) => {
+    if (list.pointers.delete(event.pointerId)) flushOrder();
+  };
+  window.addEventListener("pointerup", endPointer, true);
+  window.addEventListener("pointercancel", endPointer, true);
+  window.addEventListener("blur", () => {
+    list.pointers.clear();
+    flushOrder();
+  });
+  wrap.addEventListener("focusout", flushOrder);
+  return list;
+}
+
+function createSessionPlayerRow(id) {
+  const row = document.createElement("div");
+  row.dataset.openPlayer = id;
+  row.tabIndex = 0;
+  row.setAttribute("role", "button");
+  row.innerHTML = `
+    <div class="row-main">
+      <div class="row-title player-name-line"><span data-player-name></span><span data-player-rank hidden></span></div>
+      <div class="inline-stats">
+        <span data-player-buy-in></span><span data-player-cash-out></span>
+        <span data-player-profit></span><span data-player-status></span>
+      </div>
+    </div>
+    <button type="button" class="rebuy-action row-action" hidden></button>
+    <button type="button" class="cash-out-action row-action" hidden></button>
+  `;
+  const rebuy = row.querySelector(".rebuy-action");
+  const cashOut = row.querySelector(".cash-out-action");
+  rebuy.dataset.sessionRebuyPlayer = id;
+  cashOut.dataset.sessionCashOutPlayer = id;
+  return { row, rebuy, cashOut, rankMarkup: "",
+    name: row.querySelector("[data-player-name]"),
+    rank: row.querySelector("[data-player-rank]"),
+    buyIn: row.querySelector("[data-player-buy-in]"),
+    paid: row.querySelector("[data-player-cash-out]"),
+    profit: row.querySelector("[data-player-profit]"),
+    status: row.querySelector("[data-player-status]"),
+  };
+}
+
+function updateText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function updateSessionPlayerRow(view, player, actionMode) {
+  const profit = Number(player.profit_money) || 0;
+  view.row.className = `player-row clickable-row ${player.in_game ? "is-in-game" : "is-settled"}`;
+  updateText(view.name, getPlayerName(player));
+  const rankMarkup = renderPlayerRankBadge(player.rank);
+  if (view.rankMarkup !== rankMarkup) {
+    view.rank.innerHTML = rankMarkup;
+    view.rank.hidden = !rankMarkup;
+    view.rankMarkup = rankMarkup;
+  }
+  updateText(view.buyIn, `${t("common.buyIn")}: ${formatNumber(player.buy_in)}`);
+  updateText(view.paid, `${t("common.cashOut")}: ${formatNumber(player.cash_out)}`);
+  updateText(view.profit, `${t("common.profit")}: ${formatMoney(profit, state.session?.currency)}`);
+  view.profit.className = profit >= 0 ? "profit-positive" : "profit-negative";
+  updateText(view.status, t(player.in_game ? "common.inGame" : "common.settled"));
+  view.status.className = `player-status ${player.in_game ? "in-game" : "settled"}`;
+  view.rebuy.hidden = actionMode !== "rebuy";
+  view.cashOut.hidden = actionMode !== "cash-out" || !player.in_game || Number(state.session.totalChips) <= 0;
+  updateText(view.rebuy, t("session.buyIn"));
+  updateText(view.cashOut, t("session.cashOut"));
+}
+
 export function renderPlayers() {
   const wrap = document.getElementById("players-wrap");
   if (!wrap) return;
+  const list = sessionPlayerList(wrap);
 
-  const canUseSessionActions = state.session?.status === "active" && canMutateCurrentSession();
-  const sessionActionMode = state.sessionPlayerActionMode || "rebuy";
+  if (list.sessionId !== state.activeSessionId) {
+    for (const animation of list.animations.values()) animation.cancel();
+    list.animations.clear();
+    list.rows.clear();
+    list.sessionId = state.activeSessionId;
+    list.dirtyOrder = false;
+    wrap.replaceChildren();
+  }
 
-  if (!state.players.length) {
-    wrap.innerHTML = `<div class="empty-inline">${escapeHtml(t("common.noPlayers"))}</div>`;
+  const actionMode = state.session?.status === "active" && canMutateCurrentSession()
+    ? state.sessionPlayerActionMode || "rebuy"
+    : null;
+  const players = state.players.filter((player) => playerId(player));
+  const desiredIds = players.map(playerId);
+  const desiredSet = new Set(desiredIds);
+  const currentIds = Array.from(wrap.children, (row) => row.dataset.openPlayer).filter(Boolean);
+  const orderChanged = currentIds.length !== desiredIds.length ||
+    currentIds.some((id, index) => id !== desiredIds[index]);
+
+  for (const player of players) {
+    const id = playerId(player);
+    if (!list.rows.has(id)) list.rows.set(id, createSessionPlayerRow(id));
+    updateSessionPlayerRow(list.rows.get(id), player, actionMode);
+  }
+  if (!orderChanged) {
+    list.dirtyOrder = false;
+    if (!players.length && !wrap.firstElementChild) {
+      const empty = document.createElement("div");
+      empty.className = "empty-inline";
+      wrap.append(empty);
+    }
+    if (!players.length) updateText(wrap.firstElementChild, t("common.noPlayers"));
     return;
   }
 
-  wrap.innerHTML = state.players
-    .map((player) => {
-      const id = playerId(player);
-      const name = getPlayerName(player);
-      const profitMoney = Number(player.profit_money) || 0;
-      const canShowRebuy = canUseSessionActions && sessionActionMode === "rebuy";
-      const noChips = Number(state.session.totalChips) <= 0;
-      const canShowCashOut = canUseSessionActions && sessionActionMode === "cash-out" && player.in_game && !noChips;
-      const statusClass = player.in_game ? "player-status in-game" : "player-status settled";
+  // Keep the intended target in place for an in-progress touch or keyboard action.
+  const actualFocus = document.activeElement;
+  const focusedRow = actualFocus?.matches(":focus-visible")
+    ? actualFocus.closest("#players-wrap [data-open-player]")
+    : null;
+  if (list.pointers.size || (focusedRow && desiredSet.has(focusedRow.dataset.openPlayer))) {
+    // Removed players must not keep an actionable button while a reorder is deferred.
+    for (const [id, view] of list.rows) {
+      if (!desiredSet.has(id)) {
+        view.rebuy.hidden = true;
+        view.cashOut.hidden = true;
+      }
+    }
+    list.dirtyOrder = true;
+    return;
+  }
 
-      return `
-        <div class="player-row clickable-row ${player.in_game ? "is-in-game" : "is-settled"}" data-open-player="${escapeHtml(id)}" tabindex="0" role="button">
-          <div class="row-main">
-            <div class="row-title player-name-line">
-              <span>${escapeHtml(name)}</span>
-              ${renderPlayerRankBadge(player.rank)}
-            </div>
-            <div class="inline-stats">
-              <span>${escapeHtml(t("common.buyIn"))}: ${formatNumber(player.buy_in)}</span>
-              <span>${escapeHtml(t("common.cashOut"))}: ${formatNumber(player.cash_out)}</span>
-              <span class="${profitMoney >= 0 ? "profit-positive" : "profit-negative"}">${escapeHtml(t("common.profit"))}: ${formatMoney(profitMoney, state.session?.currency)}</span>
-              <span class="${statusClass}">${player.in_game ? escapeHtml(t("common.inGame")) : escapeHtml(t("common.settled"))}</span>
-            </div>
-          </div>
-          ${
-            canShowRebuy
-              ? `<button type="button" class="rebuy-action row-action" data-session-rebuy-player="${escapeHtml(id)}">${escapeHtml(t("session.buyIn"))}</button>`
-              : ""
-          }
-          ${
-            canShowCashOut
-              ? `<button type="button" class="cash-out-action row-action" data-session-cash-out-player="${escapeHtml(id)}">${escapeHtml(t("session.cashOut"))}</button>`
-              : ""
-          }
-        </div>
-      `;
-    })
-    .join("");
-
-  bindOpenPlayerButtons(wrap);
+  list.dirtyOrder = false;
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const animate = !reduceMotion && document.body.dataset.screen === "session";
+  const oldPositions = new Map(animate ? currentIds.map((id) => [
+    id, list.rows.get(id).row.getBoundingClientRect().top,
+  ]) : []);
+  for (const animation of list.animations.values()) animation.cancel();
+  list.animations.clear();
+  wrap.querySelector(".empty-inline")?.remove();
+  for (const [id, view] of list.rows) {
+    if (!desiredSet.has(id)) {
+      view.row.remove();
+      list.rows.delete(id);
+    }
+  }
+  let next = wrap.firstElementChild;
+  for (const id of desiredIds) {
+    const row = list.rows.get(id).row;
+    if (row !== next) wrap.insertBefore(row, next);
+    next = row.nextElementSibling;
+  }
+  if (!players.length) {
+    renderPlayers();
+    return;
+  }
+  for (const id of desiredIds) {
+    if (!oldPositions.has(id)) continue;
+    const row = list.rows.get(id).row;
+    const shift = oldPositions.get(id) - row.getBoundingClientRect().top;
+    if (Math.abs(shift) < 1 || typeof row.animate !== "function") continue;
+    const animation = row.animate(
+      [{ transform: `translateY(${shift}px)` }, { transform: "translateY(0)" }],
+      { duration: 150, easing: "ease-out" },
+    );
+    list.animations.set(id, animation);
+    animation.onfinish = () => {
+      if (list.animations.get(id) === animation) list.animations.delete(id);
+    };
+  }
 }
 
 function canMutateCurrentSession() {
@@ -758,6 +893,7 @@ function bindOpenPlayerButtons(container) {
   });
   container.addEventListener("keydown", async (event) => {
     if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.target.closest("button")) return;
     const row = event.target.closest("[data-open-player]");
     if (!row) return;
     event.preventDefault();
