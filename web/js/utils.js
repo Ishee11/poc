@@ -161,7 +161,9 @@ export function setScreen(name) {
     document.body.dataset.blindsMode = "default";
   }
 
+  const previous = document.body.dataset.screen;
   document.body.dataset.screen = name;
+  if (previous !== name) window.dispatchEvent(new CustomEvent("poker-screen-change", { detail: name }));
   window.scrollTo({ top: 0, left: 0 });
 }
 

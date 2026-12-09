@@ -15,6 +15,7 @@ import {
   getSession,
   getSessionOperations,
   getSessionPlayers,
+  getPlayers,
   reverseOperation,
   saveSettlementTransfers,
 } from "../api.js";
@@ -80,8 +81,7 @@ import {
   playerId,
   playerName,
 } from "../utils.js";
-import { loadSessions } from "./lobby.js";
-import { loadPlayers, loadPlayersOverview, renderPlayers } from "./player.js";
+import { renderPlayers } from "./player.js";
 
 const commitLocalSessionCommand = createSingleFlightCommitter(
   async ({ kind, sessionId, playerId, chips }) => {
@@ -1628,7 +1628,7 @@ async function confirmPlayerRebuy(playerId) {
           showNotice(describeError(res, t("error.failedBuyIn")), "error");
           return false;
         }
-        await refreshSessionData({ waitForLobby: false });
+        await refreshSessionData();
         return true;
       }
       try {
@@ -1647,7 +1647,7 @@ async function confirmPlayerRebuy(playerId) {
           showNotice(describeError(res, t("error.failedBuyIn")), "error");
           return false;
         }
-        await refreshSessionData({ waitForLobby: false });
+        await refreshSessionData();
         return true;
       }
     },
@@ -1735,6 +1735,26 @@ async function confirmPlayerCashOut(playerId) {
   showNotice(t(usedLocalFirst ? "notice.cashOutSavedLocally" : "notice.cashOutRecorded", { name: playerName }), "success");
 }
 
+let tablePlayerCatalog = null;
+
+async function loadTablePlayerCatalog() {
+  if (navigator.onLine === false && tablePlayerCatalog) return tablePlayerCatalog;
+  const result = await getPlayers({ limit: 1000 });
+  if (!result.ok || !Array.isArray(result.body)) {
+    if (tablePlayerCatalog) return tablePlayerCatalog;
+    showNotice(describeError(result, t("error.failedRefresh")), "error");
+    return null;
+  }
+
+  const known = new Map(state.overviewPlayersAll.map((player) => [player.player_id, player]));
+  tablePlayerCatalog = result.body.map((player) => ({
+    ...known.get(player.player_id),
+    player_id: player.player_id,
+    player_name: player.name,
+  }));
+  return tablePlayerCatalog;
+}
+
 async function confirmAddPlayer() {
   const sessionId = state.activeSessionId;
   const route = window.location.pathname;
@@ -1742,7 +1762,8 @@ async function confirmAddPlayer() {
     state.activeSessionId === sessionId && window.location.pathname === route &&
     canMutateCurrentSession();
   if (!sessionId) return;
-  if (!state.overviewPlayersAll.length) await loadPlayersOverview();
+  const catalog = await loadTablePlayerCatalog();
+  if (!catalog) return;
   if (!stillOnGame()) return;
 
   const inGameIds = new Set(
@@ -1751,7 +1772,7 @@ async function confirmAddPlayer() {
       .map((player) => playerId(player)),
   );
   const availablePlayers = sortPlayersByLastActivity(
-    state.overviewPlayersAll.filter((player) => !inGameIds.has(player.player_id)),
+    catalog.filter((player) => !inGameIds.has(player.player_id)),
   );
 
   const newPlayers = new Map();
@@ -1823,7 +1844,7 @@ async function confirmAddPlayer() {
         }
         if (!stillOnGame()) return false;
       } else {
-        selectedName = findPlayerName(selectedId);
+        selectedName = catalog.find((item) => item.player_id === selectedId)?.player_name || findPlayerName(selectedId);
       }
 
       // A retry after a network timeout is the same command, not another buy-in.
@@ -1838,7 +1859,7 @@ async function confirmAddPlayer() {
       }
 
       if (stillOnGame()) await refreshSessionFromServer(sessionId);
-      if (createdPlayer) void loadPlayersOverview();
+      if (createdPlayer) tablePlayerCatalog = null;
       return true;
     },
   });
@@ -1915,7 +1936,6 @@ async function confirmAdminDeleteSession() {
   state.players = [];
   state.operations = [];
   state.expenses = [];
-  await Promise.all([loadSessions(), loadPlayersOverview()]);
   setScreen("lobby");
   pushRoute(routeToHome());
   showNotice(t("notice.sessionDeleted"), "success");
@@ -2215,7 +2235,7 @@ async function confirmDeleteExpense(expenseId) {
   showNotice(t("notice.expenseDeleted"), "success");
 }
 
-async function refreshSessionData({ waitForLobby = true } = {}) {
+async function refreshSessionData() {
   const id = state.activeSessionId;
   if (!id) return;
 
@@ -2225,8 +2245,7 @@ async function refreshSessionData({ waitForLobby = true } = {}) {
     return;
   }
 
-  const lobbyRefresh = Promise.allSettled([loadSessions(), loadPlayersOverview()]);
-  if (waitForLobby) await lobbyRefresh;
+
 }
 
 function findPlayerName(pid) {

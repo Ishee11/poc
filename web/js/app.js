@@ -294,9 +294,23 @@ function showInitialRouteShell() {
   return setScreen("lobby");
 }
 
+let lobbyLoadPromise = null;
+
+function loadLobbyData() {
+  if (lobbyLoadPromise) return lobbyLoadPromise;
+  lobbyLoadPromise = Promise.all([loadSessions(), loadPlayersOverview()])
+    .finally(() => { lobbyLoadPromise = null; });
+  return lobbyLoadPromise;
+}
+
 function initializeRemoteRefreshLifecycle() {
   if (remoteRefreshLifecycleInitialized) return;
   remoteRefreshLifecycleInitialized = true;
+  window.addEventListener("poker-screen-change", (event) => {
+    if (event.detail === "lobby" && state.authChecked) {
+      void loadLobbyData().catch((error) => console.warn("Lobby refresh failed", error));
+    }
+  });
   window.addEventListener("online", () => {
     void refreshRemoteState({ reason: "online", force: true });
   });
@@ -352,21 +366,15 @@ async function runRemoteRefresh(reason) {
   const refreshInPlace =
     reason !== "startup" && sameView && !telegramReturn?.forceProfile &&
     priorAuth === authIdentity() && state.session && isSessionRoute();
-  let lobbyResults;
+  let lobbyResults = [];
   if (refreshInPlace) {
-    // Background resume/online must not clear, remount or navigate the open game.
-    const refresh = refreshOpenSession();
-    lobbyResults = await Promise.all([loadSessions(), loadPlayersOverview()]);
-    await refresh;
-  } else if (telegramReturn?.forceProfile || (sameView && isSessionRoute())) {
-    const routePromise = telegramReturn?.forceProfile
-      ? openAccount({ replace: true })
-      : openInitialRoute();
-    const lobbyPromise = Promise.all([loadSessions(), loadPlayersOverview()]);
-    lobbyResults = await lobbyPromise;
-    await routePromise;
-  } else {
-    lobbyResults = await Promise.all([loadSessions(), loadPlayersOverview()]);
+    await refreshOpenSession();
+  } else if (telegramReturn?.forceProfile) {
+    await openAccount({ replace: true });
+  } else if (sameView) {
+    if (document.body.dataset.screen === "lobby") {
+      lobbyResults = await loadLobbyData();
+    }
     if (priorPath === window.location.pathname) await openInitialRoute();
   }
   applyTelegramReturn(telegramReturn);
