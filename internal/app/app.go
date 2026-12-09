@@ -40,6 +40,7 @@ func Run() error {
 
 	// container (DI)
 	container := NewContainer(db, cfg)
+	go listenForTableUpdates(ctx, db.Pool.Config().ConnConfig, container.TableUpdates)
 	if container.PushNotifier != nil {
 		container.PushNotifier.Start(ctx)
 	}
@@ -50,6 +51,7 @@ func Run() error {
 
 	// http server
 	server := NewHTTPServer(container.Router, cfg.HTTPPort)
+	server.srv.RegisterOnShutdown(container.TableUpdates.Stop)
 
 	if err := server.Start(); err != nil {
 		return err

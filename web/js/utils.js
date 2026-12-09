@@ -198,12 +198,14 @@ export function routeToBlinds(mode = "default") {
 export function pushRoute(path) {
   if (currentPath() !== path) {
     window.history.pushState({}, "", path);
+    window.dispatchEvent(new Event("poker-route-change"));
   }
 }
 
 export function replaceRoute(path) {
   if (currentPath() !== path) {
     window.history.replaceState({}, "", path);
+    window.dispatchEvent(new Event("poker-route-change"));
   }
 }
 

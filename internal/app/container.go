@@ -13,6 +13,7 @@ import (
 )
 
 type Container struct {
+	TableUpdates *httpcontroller.TableUpdates
 	Router       http.Handler
 	PushNotifier *BlindClockPushNotifier
 	OutboxRelay  *OutboxRelayRunner
@@ -351,10 +352,14 @@ func NewContainer(db *DB, configs ...*Config) *Container {
 	)
 
 	// ===== Router =====
+	tableUpdates := handler.EnableTableUpdates(usecase.GetSessionLedgerUseCase{
+		Session: getSessionUC, Players: getSessionPlayersUC, Ops: getSessionOpsUC,
+	})
 	router := httpcontroller.NewRouter(handler)
 	pushNotifier := NewBlindClockPushNotifier(db.Pool, blindClockRepo, pushRepo, cfg.Push)
 
 	return &Container{
+		TableUpdates: tableUpdates,
 		Router:       router,
 		PushNotifier: pushNotifier,
 		OutboxRelay:  outboxRelay,

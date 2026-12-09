@@ -19,6 +19,7 @@ import {
   unlinkTelegram,
   reverseOperation,
 	startSession,
+  tableEventsURL,
 	selectAccountPlayer,
 } from "./api.js";
 import {
@@ -185,7 +186,7 @@ async function bootstrapApplication() {
     window.addEventListener("popstate", () => {
       void openInitialRoute({ fromHistory: true }).catch((error) => {
         window.pokerStartup?.fail("bootstrap", error, { phase: "route_change" });
-      });
+      }).finally(syncTableEvents);
     });
 
     const openButton = document.getElementById("open-workspace-btn");
@@ -303,9 +304,88 @@ function loadLobbyData() {
   return lobbyLoadPromise;
 }
 
+let currentTableStream = null;
+
+function syncTableEvents() {
+  const match = /^\/session\/([^/]+)(?:\/results)?$/.exec(window.location.pathname);
+  const sessionId = state.activeSessionId;
+  const guestId = state.authUser ? "" : state.guestPlayerId;
+  const screen = document.body.dataset.screen;
+  const key = match && sessionId && match[1] === encodeURIComponent(sessionId) &&
+      state.session?.id === sessionId && state.session?.status === "active" &&
+      (screen === "session" || screen === "results") &&
+      document.visibilityState !== "hidden" && navigator.onLine !== false &&
+      typeof window.EventSource === "function"
+    ? JSON.stringify([sessionId, guestId, authIdentity()])
+    : null;
+
+  if (currentTableStream?.key === key) return;
+  if (currentTableStream) {
+    clearTimeout(currentTableStream.retry);
+    currentTableStream.source.close();
+  }
+  currentTableStream = null;
+  if (!key) return;
+
+  const source = new EventSource(tableEventsURL(sessionId, guestId));
+  const stream = { key, source, running: false, pending: null, retry: null, failures: 0 };
+  currentTableStream = stream;
+
+  async function drain() {
+    if (stream.running || currentTableStream !== stream) return;
+    stream.running = true;
+    try {
+      while (stream.pending && currentTableStream === stream) {
+        const signal = stream.pending;
+        stream.pending = null;
+        // The stream only invalidates local data. Reads still check permissions.
+        const result = await refreshOpenSession({
+          ledger: signal.kind === "ledger",
+          confirmedOperationID: signal.operation_id,
+        });
+        if (result?.status === "failed" && currentTableStream === stream) {
+          if (stream.pending) continue;
+          if (stream.failures < 3) {
+            stream.failures++;
+            stream.pending = signal;
+            stream.retry = window.setTimeout(() => {
+              stream.retry = null;
+              void drain();
+            }, 1000 * 2 ** (stream.failures - 1));
+          }
+          break;
+        }
+        stream.failures = 0;
+      }
+    } catch (error) {
+      console.warn("Table update could not be applied", error);
+    } finally {
+      stream.running = false;
+      if (state.session?.status !== "active") syncTableEvents();
+    }
+  }
+
+  source.addEventListener("table", (event) => {
+    if (currentTableStream !== stream) return;
+    let signal;
+    try { signal = JSON.parse(event.data); } catch { return; }
+    if (!["ready", "full", "ledger"].includes(signal?.kind)) return;
+    // Do not skip earlier invalidations when more than one arrives.
+    stream.pending = stream.pending ? { kind: "full" } : signal;
+    clearTimeout(stream.retry);
+    stream.retry = null;
+    stream.failures = 0;
+    void drain();
+  });
+}
+
 function initializeRemoteRefreshLifecycle() {
   if (remoteRefreshLifecycleInitialized) return;
   remoteRefreshLifecycleInitialized = true;
+  for (const event of ["poker-screen-change", "poker-route-change", "online", "offline"]) {
+    window.addEventListener(event, () => queueMicrotask(syncTableEvents));
+  }
+  document.addEventListener("visibilitychange", syncTableEvents);
   window.addEventListener("poker-screen-change", (event) => {
     if (event.detail === "lobby" && state.authChecked) {
       void loadLobbyData().catch((error) => console.warn("Lobby refresh failed", error));
@@ -335,6 +415,7 @@ function refreshRemoteState({ reason, force = false }) {
     })
     .finally(() => {
       remoteRefreshPromise = null;
+      syncTableEvents();
     });
   return remoteRefreshPromise;
 }

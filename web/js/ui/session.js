@@ -15,6 +15,7 @@ import {
   getSession,
   getSessionOperations,
   getSessionPlayers,
+  getSessionLedger,
   getPlayers,
   reverseOperation,
   saveSettlementTransfers,
@@ -287,46 +288,86 @@ function showSessionRoute(sessionId, replace) {
   }
 }
 
-async function refreshSessionFromServer(sessionId, prefetchedSessionResult = null) {
-  return refreshSessionSnapshotWithRebase({
-    sessionId,
-    state,
-    loadResults: async () => {
-      const [
-        sessionResult,
-        playersResult,
-        operationsResult,
-        expensesResult,
-        settlementsResult,
-        pendingCommands,
-      ] =
-        await Promise.all([
-          prefetchedSessionResult || getSession(sessionId, sessionAccessOptions()),
-          getSessionPlayers(sessionId, sessionAccessOptions()),
-          getSessionOperations(sessionId, sessionAccessOptions()),
-          getExpenses(sessionId, sessionAccessOptions()),
-          getSettlementTransfers(sessionId, sessionAccessOptions()),
-          listSessionProjectionCommands(sessionId),
-        ]);
-      return {
-        sessionResult,
-        playersResult,
-        operationsResult,
-        expensesResult,
-        settlementsResult,
-        pendingCommands,
-      };
-    },
-    writeSnapshot: writeServerSnapshotIfRevision,
-    transformSnapshot: (snapshot, results) =>
-      reapplyPendingSessionCommands(snapshot, results.pendingCommands),
-    onApplied: renderSessionSlice,
-  });
+const tableRefreshes = new Map();
+let compactLedgerAvailable = true;
+const recentLedgerOperations = 50;
+
+function sessionAudience() {
+  return JSON.stringify([state.authUiEnabled, state.authUser?.id || "", sessionAccessOptions().guestPlayerId]);
 }
 
-export function refreshOpenSession() {
+async function operationWindowDigest(operations) {
+  if (!operations.length || !globalThis.crypto?.subtle) return "";
+  const data = operations.map((op) =>
+    [op.id, op.type, op.player_id, op.chips, op.created_at, op.reference_id || ""].join("\0") + "\0"
+  ).join("");
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data));
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function refreshSessionFromServer(sessionId, prefetchedSessionResult = null, { ledger = false, confirmedOperationID = "" } = {}) {
+  const audience = sessionAudience();
+  const previous = tableRefreshes.get(sessionId);
+  const next = (previous || Promise.resolve()).catch(() => {}).then(async () => {
+    const isCurrentAudience = () => sessionAudience() === audience;
+    if (state.activeSessionId !== sessionId || !isCurrentAudience()) return { status: "stale" };
+    if (ledger && confirmedOperationID && state.sessionDataSource === "server" &&
+        state.operations.some((op) => op.id === confirmedOperationID && op.sync_status !== "pending")) {
+      return { status: "fresh" };
+    }
+
+    return refreshSessionSnapshotWithRebase({
+      sessionId, state, isCurrentAudience,
+      loadResults: async () => {
+        const access = sessionAccessOptions();
+        const pendingCommands = await listSessionProjectionCommands(sessionId);
+        if (ledger && compactLedgerAvailable && !state.localFirstSessionWritesEnabled && !pendingCommands.length) {
+          const oldOperations = state.operations.slice(0, recentLedgerOperations);
+          const base = state.sessionDataSource === "server" ? await operationWindowDigest(oldOperations) : "";
+          const response = await getSessionLedger(sessionId, { ...access, base, count: oldOperations.length });
+          if (response.status === 404 || response.status === 405) compactLedgerAvailable = false;
+          else if (!response.ok) return { sessionResult: response };
+          else {
+            const reply = response.body;
+            if (reply?.session?.session_id === sessionId && Array.isArray(reply.players) && Array.isArray(reply.operations) &&
+                (!reply.base || (base && reply.base === base))) {
+              const operations = reply.base ? [...reply.operations, ...oldOperations] : reply.operations;
+              if (new Set(operations.map((op) => op.id)).size === operations.length) {
+                return {
+                  sessionResult: { ok: true, body: reply.session },
+                  playersResult: { ok: true, body: reply.players },
+                  operationsResult: { ok: true, body: operations.slice(0, recentLedgerOperations) },
+                  pendingCommands,
+                };
+              }
+            }
+          }
+        }
+        const [sessionResult, playersResult, operationsResult, expensesResult, settlementsResult] = await Promise.all([
+          prefetchedSessionResult || getSession(sessionId, access),
+          getSessionPlayers(sessionId, access),
+          getSessionOperations(sessionId, access),
+          getExpenses(sessionId, access),
+          getSettlementTransfers(sessionId, access),
+        ]);
+        return { sessionResult, playersResult, operationsResult, expensesResult, settlementsResult, pendingCommands };
+      },
+      writeSnapshot: writeServerSnapshotIfRevision,
+      transformSnapshot: (snapshot, results) =>
+        reapplyPendingSessionCommands(snapshot, results.pendingCommands),
+      onApplied: renderSessionSlice,
+    });
+  });
+  const result = next.finally(() => {
+    if (tableRefreshes.get(sessionId) === result) tableRefreshes.delete(sessionId);
+  });
+  tableRefreshes.set(sessionId, result);
+  return result;
+}
+
+export function refreshOpenSession(options) {
   if (!state.activeSessionId || !state.session) return Promise.resolve();
-  return refreshSessionFromServer(state.activeSessionId);
+  return refreshSessionFromServer(state.activeSessionId, null, options);
 }
 
 function sessionAccessOptions() {
@@ -1628,7 +1669,7 @@ async function confirmPlayerRebuy(playerId) {
           showNotice(describeError(res, t("error.failedBuyIn")), "error");
           return false;
         }
-        await refreshSessionData();
+        await refreshSessionData({ ledger: true, confirmedOperationID: res.body?.operation_id });
         return true;
       }
       try {
@@ -1647,7 +1688,7 @@ async function confirmPlayerRebuy(playerId) {
           showNotice(describeError(res, t("error.failedBuyIn")), "error");
           return false;
         }
-        await refreshSessionData();
+        await refreshSessionData({ ledger: true, confirmedOperationID: res.body?.operation_id });
         return true;
       }
     },
@@ -1707,7 +1748,7 @@ async function confirmPlayerCashOut(playerId) {
           showNotice(describeError(res, t("error.failedCashOut")), "error");
           return false;
         }
-        await refreshSessionData();
+        await refreshSessionData({ ledger: true, confirmedOperationID: res.body?.operation_id });
         return true;
       }
       try {
@@ -1726,7 +1767,7 @@ async function confirmPlayerCashOut(playerId) {
           showNotice(describeError(res, t("error.failedCashOut")), "error");
           return false;
         }
-        await refreshSessionData();
+        await refreshSessionData({ ledger: true, confirmedOperationID: res.body?.operation_id });
         return true;
       }
     },
@@ -1858,7 +1899,7 @@ async function confirmAddPlayer() {
         return false;
       }
 
-      if (stillOnGame()) await refreshSessionFromServer(sessionId);
+      if (stillOnGame()) await refreshSessionFromServer(sessionId, null, { ledger: true, confirmedOperationID: result.body?.operation_id });
       if (createdPlayer) tablePlayerCatalog = null;
       return true;
     },
@@ -2067,7 +2108,7 @@ async function confirmReverse(operationId) {
       showNotice(describeError(res, t("error.failedReverse")), "error");
       return;
     }
-    await refreshSessionData();
+    await refreshSessionData({ ledger: true, confirmedOperationID: res.body?.operation_id });
     showNotice(t("notice.operationReversed"), "success");
     return;
   }
@@ -2235,11 +2276,11 @@ async function confirmDeleteExpense(expenseId) {
   showNotice(t("notice.expenseDeleted"), "success");
 }
 
-async function refreshSessionData() {
+async function refreshSessionData(options) {
   const id = state.activeSessionId;
   if (!id) return;
 
-  const result = await refreshSessionFromServer(id);
+  const result = await refreshSessionFromServer(id, null, options);
   if (result.status === "failed") {
     showNotice(t("error.failedRefresh"), "error");
     return;

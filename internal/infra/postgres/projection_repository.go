@@ -168,7 +168,7 @@ func (r *ProjectionRepository) ListBySession(
 		SELECT id, session_id, type, player_id, chips, created_at, reference_id, request_id
 		FROM operations
 		WHERE session_id = $1
-		ORDER BY created_at DESC
+		ORDER BY created_at DESC, id DESC
 		LIMIT $2 OFFSET $3
 	`, sessionID, limit, offset)
 	if err != nil {

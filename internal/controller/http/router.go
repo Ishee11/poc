@@ -73,6 +73,8 @@ func NewRouter(h *Handler) http.Handler {
 	mux.HandleFunc("/sessions", h.Session.GetSession)
 	mux.HandleFunc("/sessions/operations", h.Session.GetSessionOperations)
 	mux.HandleFunc("/sessions/players", h.Session.GetSessionPlayers)
+	mux.HandleFunc("GET /sessions/ledger", h.Session.GetLedger)
+	mux.HandleFunc("GET /sessions/events", h.Session.WatchTable)
 
 	// ===== OPERATIONS =====
 	mux.HandleFunc("/operations/buy-in", h.Operation.BuyIn)

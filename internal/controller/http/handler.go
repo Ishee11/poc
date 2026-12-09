@@ -162,6 +162,8 @@ type AccountHandler struct {
 }
 
 type SessionHandler struct {
+	ledger              *usecase.GetSessionLedgerUseCase
+	updates             *TableUpdates
 	startSessionUC      *usecase.StartSessionUseCase
 	finishSessionUC     *usecase.FinishSessionUseCase
 	getSessionUC        *usecase.GetSessionUseCase

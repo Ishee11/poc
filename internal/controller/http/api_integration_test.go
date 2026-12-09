@@ -403,6 +403,7 @@ func TestAPIIntegration_SessionReadsRespectAccountVisibility(t *testing.T) {
 		"/sessions?session_id=private-session",
 		"/sessions/players?session_id=private-session",
 		"/sessions/operations?session_id=private-session",
+		"/sessions/ledger?session_id=private-session",
 		"/expenses?session_id=private-session",
 		"/settlement-transfers?session_id=private-session",
 	} {
@@ -442,6 +443,10 @@ func TestAPIIntegration_SessionReadsRespectAccountVisibility(t *testing.T) {
 		t.Fatalf("guest player stats leaked sessions status=%d body=%s", guestStats.Code, guestStats.Body.String())
 	}
 
+	deniedStream := requestJSON(t, handler, http.MethodGet, "/sessions/events?session_id=private-session", nil)
+	if deniedStream.Code != http.StatusForbidden {
+		t.Fatalf("unauthorized stream status=%d", deniedStream.Code)
+	}
 	ownerCookie := loginCookie(t, handler, "owner@example.com", "owner-password")
 	ownerSession := requestJSONWithCookie(t, handler, http.MethodGet, "/sessions?session_id=private-session", nil, ownerCookie)
 	if ownerSession.Code != http.StatusOK {
@@ -549,6 +554,69 @@ func decodeJSON(t *testing.T, rec *httptest.ResponseRecorder, target any) {
 	t.Helper()
 	if err := json.Unmarshal(rec.Body.Bytes(), target); err != nil {
 		t.Fatalf("decode json body %q: %v", rec.Body.String(), err)
+	}
+}
+
+func TestAPIIntegration_TableNotificationFollowsCommit(t *testing.T) {
+	pool := testPool(t)
+	cleanDB(t, pool)
+	ctx := t.Context()
+	listener, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Release()
+	if _, err := listener.Exec(ctx, "LISTEN poker_table_changed"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO players (id, name) VALUES ('notify-player', 'Test');
+		INSERT INTO sessions (id, chip_rate, big_blind, currency, status)
+		 VALUES ('notify-table', 2, 2, 'RUB', 'active')`); err != nil {
+		t.Fatal(err)
+	}
+
+	write := func(commit bool) {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err = tx.Exec(ctx, `
+			INSERT INTO operations (id, request_id, session_id, player_id, type, chips)
+			VALUES ('notify-op', 'notify-request', 'notify-table', 'notify-player', 'buy_in', 100)`); err != nil {
+			t.Fatal(err)
+		}
+		if commit {
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	write(false)
+	silentCtx, silentCancel := context.WithTimeout(ctx, 120*time.Millisecond)
+	defer silentCancel()
+	if notification, err := listener.Conn().WaitForNotification(silentCtx); notification != nil || err == nil {
+		t.Fatalf("rolled-back operation notified listeners: %+v", notification)
+	}
+	write(true)
+	eventCtx, eventCancel := context.WithTimeout(ctx, time.Second)
+	defer eventCancel()
+	notification, err := listener.Conn().WaitForNotification(eventCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		ID          string `json:"id"`
+		Kind        string `json:"kind"`
+		OperationID string `json:"operation_id"`
+	}
+	if err := json.Unmarshal([]byte(notification.Payload), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.ID != "notify-table" || payload.Kind != "ledger" || payload.OperationID != "notify-op" {
+		t.Fatalf("unexpected commit notification: %+v", payload)
 	}
 }
 
