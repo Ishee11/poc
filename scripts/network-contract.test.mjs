@@ -8,6 +8,7 @@ import {
   WRITE_TIMEOUT_MS,
   classifyHTTPResponse,
   createRequestClient,
+  currentUserFromResult,
   retryPolicy,
   serializeBuyInCommand,
   serializeCashOutCommand,
@@ -260,4 +261,17 @@ test("maps classifications and statuses to replay policy", () => {
     classifyHTTPResponse({ status: 409, ok: false }),
     ERROR_KINDS.DOMAIN,
   );
+});
+
+test("only a valid identity or an explicit unauthorized response can replace the login", () => {
+  const user = { id: "u-1", role: "admin" };
+  assert.deepEqual(currentUserFromResult({ ok: true, status: 200, body: { user } }), { confirmed: true, user });
+  assert.deepEqual(currentUserFromResult({ status: 401 }), { confirmed: true, user: null });
+  for (const result of [
+    { status: 502 }, { status: 403 },
+    { status: 0, errorKind: ERROR_KINDS.TIMEOUT },
+    { status: 0, errorKind: ERROR_KINDS.OFFLINE },
+    { ok: true, status: 200, body: { user: {} } },
+    { ok: true, status: 200, body: null },
+  ]) assert.deepEqual(currentUserFromResult(result), { confirmed: false });
 });

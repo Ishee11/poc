@@ -32,6 +32,7 @@ import {
 } from "../offline-db.js";
 import {
   ERROR_KINDS,
+  createRequestId,
   serializeBuyInCommand,
   serializeCashOutCommand,
   serializeReverseOperationCommand,
@@ -309,6 +310,11 @@ async function refreshSessionFromServer(sessionId, prefetchedSessionResult = nul
       reapplyPendingSessionCommands(snapshot, results.pendingCommands),
     onApplied: renderSessionSlice,
   });
+}
+
+export function refreshOpenSession() {
+  if (!state.activeSessionId || !state.session) return Promise.resolve();
+  return refreshSessionFromServer(state.activeSessionId);
 }
 
 function sessionAccessOptions() {
@@ -1717,7 +1723,14 @@ async function confirmPlayerCashOut(playerId) {
 }
 
 async function confirmAddPlayer() {
-  await loadPlayersOverview();
+  const sessionId = state.activeSessionId;
+  const route = window.location.pathname;
+  const stillOnGame = () =>
+    state.activeSessionId === sessionId && window.location.pathname === route &&
+    canMutateCurrentSession();
+  if (!sessionId) return;
+  if (!state.overviewPlayersAll.length) await loadPlayersOverview();
+  if (!stillOnGame()) return;
 
   const inGameIds = new Set(
     state.players
@@ -1728,6 +1741,10 @@ async function confirmAddPlayer() {
     state.overviewPlayersAll.filter((player) => !inGameIds.has(player.player_id)),
   );
 
+  const newPlayers = new Map();
+  const buyInRequests = new Map();
+  let selectedName = "";
+  let createdPlayer = false;
   const values = await openModal({
     title: t("modal.addPlayerTitle"),
     description: t("modal.addPlayerDescription"),
@@ -1764,58 +1781,58 @@ async function confirmAddPlayer() {
         placeholder: t("session.chips"),
       },
     ],
+    onConfirm: async (confirmed) => {
+      if (!stillOnGame()) return false;
+      const chips = Number(confirmed.chips);
+      if (!confirmed.player_id || !Number.isSafeInteger(chips) || chips <= 0) {
+        showNotice(t("notice.choosePlayerAndBuyIn"), "error");
+        return false;
+      }
+
+      let selectedId = confirmed.player_id;
+      createdPlayer = selectedId === "__new__";
+      if (createdPlayer) {
+        const name = (confirmed.name || "").trim();
+        if (!name) {
+          showNotice(t("notice.enterPlayerAndBuyIn"), "error");
+          return false;
+        }
+        selectedName = name;
+        selectedId = newPlayers.get(name);
+        if (!selectedId) {
+          const created = await createPlayer(name);
+          if (!created.ok || !created.body?.player_id) {
+            showNotice(describeError(created, t("error.failedCreatePlayer")), "error");
+            return false;
+          }
+          selectedId = created.body.player_id;
+          newPlayers.set(name, selectedId);
+        }
+        if (!stillOnGame()) return false;
+      } else {
+        selectedName = findPlayerName(selectedId);
+      }
+
+      // A retry after a network timeout is the same command, not another buy-in.
+      const key = JSON.stringify([selectedId, chips]);
+      if (!buyInRequests.has(key)) buyInRequests.set(key, createRequestId());
+      const result = await buyIn({
+        sessionId, playerId: selectedId, chips, requestId: buyInRequests.get(key),
+      });
+      if (!result.ok) {
+        showNotice(describeError(result, t(createdPlayer ? "error.failedCreateAdd" : "error.failedAddPlayer")), "error");
+        return false;
+      }
+
+      if (stillOnGame()) await refreshSessionFromServer(sessionId);
+      if (createdPlayer) void loadPlayersOverview();
+      return true;
+    },
   });
-  if (!values) return;
-
-  const chips = Number(values.chips);
-  if (!values.player_id || !Number.isFinite(chips) || chips <= 0) {
-    showNotice(t("notice.choosePlayerAndBuyIn"), "error");
-    return;
-  }
-
-  if (values.player_id === "__new__") {
-    const name = (values.name || "").trim();
-    if (!name) {
-      showNotice(t("notice.enterPlayerAndBuyIn"), "error");
-      return;
-    }
-
-    const createRes = await createPlayer(name);
-    if (!createRes.ok || !createRes.body?.player_id) {
-      showNotice(describeError(createRes, t("error.failedCreatePlayer")), "error");
-      return;
-    }
-
-    const buyInRes = await buyIn({
-      sessionId: state.activeSessionId,
-      playerId: createRes.body.player_id,
-      chips,
-    });
-    if (!buyInRes.ok) {
-      showNotice(describeError(buyInRes, t("error.failedCreateAdd")), "error");
-      return;
-    }
-
-    await Promise.all([refreshSessionData(), loadPlayersOverview()]);
-    showNotice(t("notice.playerCreatedAndAdded", { name }), "success");
-    return;
-  }
-
-  const res = await buyIn({
-    sessionId: state.activeSessionId,
-    playerId: values.player_id,
-    chips,
-  });
-  if (!res.ok) {
-    showNotice(describeError(res, t("error.failedAddPlayer")), "error");
-    return;
-  }
-
-  await refreshSessionData();
-  showNotice(
-    t("notice.playerAdded", { name: findPlayerName(values.player_id) }),
-    "success",
-  );
+  if (!values || !stillOnGame()) return;
+  showNotice(t(createdPlayer ? "notice.playerCreatedAndAdded" : "notice.playerAdded", {
+    name: selectedName,
+  }), "success");
 }
 
 async function confirmFinishSession() {

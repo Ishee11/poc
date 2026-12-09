@@ -58,20 +58,19 @@ function projectedProfit(profitChips, chipRate) {
   return Number.isFinite(rate) && rate > 0 ? Math.trunc(profitChips / rate) : 0;
 }
 
-function effectivePlayerInGame(operations, playerId, excludedOperationId) {
+function latestEffectivePlayerOperation(operations, playerId, excludedOperationId) {
   const reversedTargets = new Set(
     operations
       .filter((operation) => operation.type === "reversal" && operation.reference_id)
       .map((operation) => operation.reference_id),
   );
-  const latest = operations.find(
+  return operations.find(
     (operation) =>
       operation.id !== excludedOperationId &&
       operation.player_id === playerId &&
       (operation.type === "buy_in" || operation.type === "cash_out") &&
       !reversedTargets.has(operation.id),
   );
-  return latest?.type === "buy_in";
 }
 
 function inverseOperation(snapshot, target, { removeTarget = false } = {}) {
@@ -95,25 +94,25 @@ function inverseOperation(snapshot, target, { removeTarget = false } = {}) {
     throw new LocalProjectionError("invalid_reverse_target", "reverse would break totals");
   }
 
-  const players = snapshot.players.map((player, index) => {
-    if (index !== playerIndex) return { ...player };
+  const lastEffective = latestEffectivePlayerOperation(snapshot.operations, playerId, target.id);
+  const players = snapshot.players.flatMap((player, index) => {
+    if (index !== playerIndex) return [{ ...player }];
     const buyIn = (Number(player.buy_in) || 0) - (target.type === "buy_in" ? chips : 0);
     const cashOut =
       (Number(player.cash_out) || 0) - (target.type === "cash_out" ? chips : 0);
     if (buyIn < 0 || cashOut < 0) {
       throw new LocalProjectionError("invalid_reverse_target", "reverse would break player totals");
     }
+    if (target.type === "buy_in" && !lastEffective && buyIn === 0 && cashOut === 0) return [];
     const profitChips = cashOut - buyIn;
-    return {
+    return [{
       ...player,
       buy_in: buyIn,
       cash_out: cashOut,
       profit_chips: profitChips,
       profit_money: projectedProfit(profitChips, snapshot.session.chipRate),
-      in_game: target.type === "cash_out"
-        ? true
-        : effectivePlayerInGame(snapshot.operations, playerId, target.id),
-    };
+      in_game: target.type === "cash_out" || lastEffective?.type === "buy_in",
+    }];
   });
 
   return {

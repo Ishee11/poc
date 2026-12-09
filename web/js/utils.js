@@ -234,10 +234,11 @@ export function openModal({
   onConfirm = null,
 }) {
   const root = document.getElementById("modal-root");
-  if (!root) {
+  if (!root || !root.hidden) {
     return Promise.resolve(null);
   }
 
+  const priorFocus = document.activeElement;
   root.hidden = false;
 
   const fieldMarkup = fields
@@ -309,21 +310,23 @@ export function openModal({
   `;
 
   return new Promise((resolve) => {
+    let submitting = false;
+    let closed = false;
     const close = (result) => {
+      if (closed) return;
+      closed = true;
+      root.removeEventListener("click", closeOnBackdrop);
+      root.removeEventListener("keydown", handleKeydown);
       root.hidden = true;
       root.innerHTML = "";
+      if (priorFocus?.isConnected && !priorFocus.disabled) priorFocus.focus?.({ preventScroll: true });
       resolve(result);
     };
 
-    root.addEventListener(
-      "click",
-      (event) => {
-        if (event.target === root) {
-          close(null);
-        }
-      },
-      { once: true },
-    );
+    const closeOnBackdrop = (event) => {
+      if (event.target === root && !submitting) close(null);
+    };
+    root.addEventListener("click", closeOnBackdrop);
 
     const focusableSelector =
       'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -346,7 +349,8 @@ export function openModal({
     const handleKeydown = (event) => {
       if (event.key === "Escape") {
         event.stopPropagation();
-        close(null);
+        event.preventDefault();
+        if (!submitting) close(null);
         return;
       }
       trapFocus(event);
@@ -374,12 +378,13 @@ export function openModal({
     syncConditionalFields();
 
     window.setTimeout(() => {
+      if (closed) return;
       const firstFocusable = root.querySelector(focusableSelector);
       if (firstFocusable instanceof HTMLElement) firstFocusable.focus();
     }, 0);
 
     root.querySelector("#modal-cancel-btn")?.addEventListener("click", () => {
-      close(null);
+      if (!submitting) close(null);
     });
 
     root.querySelectorAll("[data-modal-step]").forEach((button) => {
@@ -400,10 +405,9 @@ export function openModal({
       });
     });
 
-    let submitting = false;
     root.querySelector("#modal-form")?.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (submitting) return;
+      if (closed || submitting) return;
       const form = new FormData(event.currentTarget);
       const values = Object.fromEntries(form.entries());
       if (typeof onConfirm !== "function") {

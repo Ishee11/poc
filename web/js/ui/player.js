@@ -386,6 +386,8 @@ export async function loadPlayerDetail(
   }
 }
 
+const renderedPlayerRows = new WeakMap();
+
 export function renderPlayers() {
   const wrap = document.getElementById("players-wrap");
   if (!wrap) return;
@@ -394,11 +396,15 @@ export function renderPlayers() {
   const sessionActionMode = state.sessionPlayerActionMode || "rebuy";
 
   if (!state.players.length) {
-    wrap.innerHTML = `<div class="empty-inline">${escapeHtml(t("common.noPlayers"))}</div>`;
+    const markup = `<div class="empty-inline">${escapeHtml(t("common.noPlayers"))}</div>`;
+    if (renderedPlayerRows.get(wrap) !== markup) {
+      wrap.innerHTML = markup;
+      renderedPlayerRows.set(wrap, markup);
+    }
     return;
   }
 
-  wrap.innerHTML = state.players
+  const markup = state.players
     .map((player) => {
       const id = playerId(player);
       const name = getPlayerName(player);
@@ -437,6 +443,9 @@ export function renderPlayers() {
     })
     .join("");
 
+  if (renderedPlayerRows.get(wrap) === markup) return;
+  wrap.innerHTML = markup;
+  renderedPlayerRows.set(wrap, markup);
   bindOpenPlayerButtons(wrap);
 }
 

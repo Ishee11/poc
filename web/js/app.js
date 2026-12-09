@@ -38,6 +38,7 @@ import {
   retryOutboxCommand,
 } from "./offline-db.js";
 import { createOutboxReplay } from "./offline-sync.js";
+import { currentUserFromResult } from "./network-contract.js";
 import { SESSION_REPLAY_REQUEST_EVENT } from "./session-projection.js";
 import { resolveLocalFirstSessionWrites } from "./rollout.js";
 import { state } from "./state.js";
@@ -77,6 +78,7 @@ import {
   openSession,
   openSessionResults,
   reconcileReplayedSessionCommand,
+  refreshOpenSession,
   renderActionPlayerOptions,
   renderExpenseForm,
   renderExpenses,
@@ -324,6 +326,8 @@ function refreshRemoteState({ reason, force = false }) {
 }
 
 async function runRemoteRefresh(reason) {
+  const priorAuth = authIdentity();
+  const priorPath = window.location.pathname;
   window.pokerStartup?.setPhase("auth_initialization");
   const configResult = await loadAuthConfig();
   reportRemoteFailure(configResult, "auth", "auth_config");
@@ -344,8 +348,17 @@ async function runRemoteRefresh(reason) {
   }
 
   window.pokerStartup?.setPhase("initial_api");
+  const sameView = priorPath === window.location.pathname;
+  const refreshInPlace =
+    reason !== "startup" && sameView && !telegramReturn?.forceProfile &&
+    priorAuth === authIdentity() && state.session && isSessionRoute();
   let lobbyResults;
-  if (telegramReturn?.forceProfile || isSessionRoute()) {
+  if (refreshInPlace) {
+    // Background resume/online must not clear, remount or navigate the open game.
+    const refresh = refreshOpenSession();
+    lobbyResults = await Promise.all([loadSessions(), loadPlayersOverview()]);
+    await refresh;
+  } else if (telegramReturn?.forceProfile || (sameView && isSessionRoute())) {
     const routePromise = telegramReturn?.forceProfile
       ? openAccount({ replace: true })
       : openInitialRoute();
@@ -354,7 +367,7 @@ async function runRemoteRefresh(reason) {
     await routePromise;
   } else {
     lobbyResults = await Promise.all([loadSessions(), loadPlayersOverview()]);
-    await openInitialRoute();
+    if (priorPath === window.location.pathname) await openInitialRoute();
   }
   applyTelegramReturn(telegramReturn);
 
@@ -831,12 +844,24 @@ function renderRegistrationOwnership() {
 	`;
 }
 
+function authIdentity() {
+  const user = state.authUser;
+  const id = user?.user_id ?? user?.id ?? user?.email ?? "";
+  return JSON.stringify([state.authUiEnabled, id, user?.role ?? ""]);
+}
+
 async function loadCurrentUser() {
+  const before = state.authUser;
+  const priorIdentity = authIdentity();
+  const previouslyChecked = state.authChecked;
   const res = await getCurrentUser();
+  const decision = currentUserFromResult(res);
+  // A stale request or outage must not undo someone else's successful login.
+  if (!decision.confirmed || state.authUser !== before) return res;
   state.authChecked = true;
-  state.authUser = res.ok && res.body?.user ? res.body.user : null;
+  state.authUser = decision.user;
   renderAuthPanel();
-  syncAdminMode();
+  if (!previouslyChecked || priorIdentity !== authIdentity()) syncAdminMode();
   if (state.authUser) {
     await loadAccount();
 	if (state.accountOnboardingRequired) {
