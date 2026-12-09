@@ -255,14 +255,26 @@ function resetVisibleSessionState(sessionId) {
   delete state.settlementDrafts[sessionId];
 }
 
+let expenseFormSignature = "";
+
+function expenseRosterSignature() {
+  const members = state.players.map((player) => [playerId(player), playerName(player)]);
+  return JSON.stringify([
+    state.activeSessionId, state.session?.status, state.session?.currency,
+    state.session?.expensesClosed, canMutateCurrentSession(), state.adminMode,
+    members.sort(([left], [right]) => left.localeCompare(right)),
+  ]);
+}
+
 function renderSessionSlice() {
   renderSession();
   renderPlayers();
   renderOperations();
   renderActionPlayerOptions();
-  renderExpenseForm();
+  // A balance change cannot recreate a form someone is already editing.
+  if (expenseFormSignature !== expenseRosterSignature()) renderExpenseForm();
   renderExpenses();
-  renderSettlement();
+  if (!state.settlementEditing || !canMutateCurrentSession()) renderSettlement();
 }
 
 function showSessionRoute(sessionId, replace) {
@@ -691,6 +703,7 @@ export function renderExpenseForm() {
   const lockedHint = document.getElementById("session-expenses-locked-hint");
   const status = document.getElementById("session-expenses-status");
   if (!participantsWrap || !payersWrap) return;
+  expenseFormSignature = expenseRosterSignature();
 
   const isActiveOrFinished = state.session?.status === "active" || state.session?.status === "finished";
   if (panel) panel.hidden = !isActiveOrFinished;
@@ -1615,7 +1628,7 @@ async function confirmPlayerRebuy(playerId) {
           showNotice(describeError(res, t("error.failedBuyIn")), "error");
           return false;
         }
-        await refreshSessionData();
+        await refreshSessionData({ waitForLobby: false });
         return true;
       }
       try {
@@ -1634,7 +1647,7 @@ async function confirmPlayerRebuy(playerId) {
           showNotice(describeError(res, t("error.failedBuyIn")), "error");
           return false;
         }
-        await refreshSessionData();
+        await refreshSessionData({ waitForLobby: false });
         return true;
       }
     },
@@ -2202,7 +2215,7 @@ async function confirmDeleteExpense(expenseId) {
   showNotice(t("notice.expenseDeleted"), "success");
 }
 
-async function refreshSessionData() {
+async function refreshSessionData({ waitForLobby = true } = {}) {
   const id = state.activeSessionId;
   if (!id) return;
 
@@ -2212,7 +2225,8 @@ async function refreshSessionData() {
     return;
   }
 
-  await Promise.allSettled([loadSessions(), loadPlayersOverview()]);
+  const lobbyRefresh = Promise.allSettled([loadSessions(), loadPlayersOverview()]);
+  if (waitForLobby) await lobbyRefresh;
 }
 
 function findPlayerName(pid) {
