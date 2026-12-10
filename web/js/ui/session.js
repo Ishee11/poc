@@ -85,9 +85,9 @@ import {
 import { renderPlayers } from "./player.js";
 
 const commitLocalSessionCommand = createSingleFlightCommitter(
-  async ({ kind, sessionId, playerId, chips }) => {
+  async ({ kind, sessionId, playerId, chips, requestId }) => {
     const serialized = kind === "buy_in"
-      ? serializeBuyInCommand({ sessionId, playerId, chips })
+      ? serializeBuyInCommand({ sessionId, playerId, chips, requestId })
       : serializeCashOutCommand({ sessionId, playerId, chips });
     const sequence = await nextSessionCommandSequence(sessionId);
     const currentSnapshot = snapshotFromState(state, sessionId);
@@ -1623,6 +1623,28 @@ function sortPlayersByLastActivity(players) {
   });
 }
 
+function matchesBuyInAcknowledgement(result, command) {
+  const ack = result.body;
+  return result.ok && typeof ack?.operation_id === "string" && ack.operation_id.length > 0 &&
+    ack.request_id === command.requestId && ack.session_id === command.sessionId &&
+    ack.player_id === command.playerId && ack.chips === command.chips && ack.type === "buy_in";
+}
+
+function refreshAfterConfirmedBuyIn(sessionId, operationId, isCurrent) {
+  // The write is already confirmed. Refreshing the balance must not hold
+  // the dialog open or turn a successful write into an apparent failure.
+  void refreshSessionFromServer(sessionId, null, { ledger: true, confirmedOperationID: operationId })
+    .catch((error) => {
+      console.warn("Confirmed buy-in refresh failed:", error);
+      return { status: "failed" };
+    })
+    .then(({ status }) => {
+      if (status === "failed" && isCurrent()) {
+        showNotice(t("notice.buyInRecordedRefreshPending"), "info");
+      }
+    });
+}
+
 async function confirmPlayerRebuy(playerId) {
   const player = state.players.find((item) => (item.player_id || item.id) === playerId);
   if (!playerId || !player) {
@@ -1637,6 +1659,12 @@ async function confirmPlayerRebuy(playerId) {
     enabled: state.localFirstSessionWritesEnabled,
     runtimeStatus: state.localRuntimeStatus,
   });
+  const route = window.location.pathname;
+  const audience = sessionAudience();
+  const stillOnGame = () => state.activeSessionId === sessionId &&
+    window.location.pathname === route && sessionAudience() === audience && canMutateCurrentSession();
+  const requestIDs = new Map();
+  let confirmedOperationId = "";
   let usedLocalFirst = useLocalFirst;
   const values = await openModal({
     title: t("modal.confirmBuyInTitle"),
@@ -1658,43 +1686,39 @@ async function confirmPlayerRebuy(playerId) {
       },
     ],
     onConfirm: async (confirmedValues) => {
+      if (!stillOnGame()) return false;
       const nextChips = Number(confirmedValues.chips);
       if (!Number.isFinite(nextChips) || nextChips <= 0) {
         showNotice(t("notice.selectPlayerAndChips"), "error");
         return false;
       }
-      if (!useLocalFirst) {
-        const res = await buyIn({ sessionId, playerId, chips: nextChips });
-        if (!res.ok) {
-          showNotice(describeError(res, t("error.failedBuyIn")), "error");
-          return false;
+      if (!requestIDs.has(nextChips)) requestIDs.set(nextChips, createRequestId());
+      const command = { sessionId, playerId, chips: nextChips, requestId: requestIDs.get(nextChips) };
+      if (usedLocalFirst) {
+        try {
+          await commitLocalSessionCommand(sessionId, { kind: "buy_in", ...command });
+          return true;
+        } catch (error) {
+          console.error("Local buy-in commit failed:", error);
+          usedLocalFirst = false;
+          if (!stillOnGame()) return false;
         }
-        await refreshSessionData({ ledger: true, confirmedOperationID: res.body?.operation_id });
-        return true;
       }
-      try {
-        await commitLocalSessionCommand(sessionId, {
-          kind: "buy_in",
-          sessionId,
-          playerId,
-          chips: nextChips,
-        });
-        return true;
-      } catch (error) {
-        console.error("Local buy-in commit failed:", error);
-        usedLocalFirst = false;
-        const res = await buyIn({ sessionId, playerId, chips: nextChips });
-        if (!res.ok) {
-          showNotice(describeError(res, t("error.failedBuyIn")), "error");
-          return false;
+      const result = await buyIn(command);
+      if (!matchesBuyInAcknowledgement(result, command)) {
+        if (stillOnGame()) {
+          showNotice(result.ok ? t("error.invalidBuyInAcknowledgement") :
+            describeError(result, t("error.failedBuyIn")), "error");
         }
-        await refreshSessionData({ ledger: true, confirmedOperationID: res.body?.operation_id });
-        return true;
+        return false;
       }
+      confirmedOperationId = result.body.operation_id;
+      return true;
     },
   });
-  if (!values) return;
+  if (!values || !stillOnGame()) return;
   showNotice(t(usedLocalFirst ? "notice.buyInSavedLocally" : "notice.buyInRecorded", { name: playerName }), "success");
+  if (confirmedOperationId) refreshAfterConfirmedBuyIn(sessionId, confirmedOperationId, stillOnGame);
 }
 
 async function confirmPlayerCashOut(playerId) {
@@ -1799,9 +1823,10 @@ async function loadTablePlayerCatalog() {
 async function confirmAddPlayer() {
   const sessionId = state.activeSessionId;
   const route = window.location.pathname;
+  const audience = sessionAudience();
   const stillOnGame = () =>
     state.activeSessionId === sessionId && window.location.pathname === route &&
-    canMutateCurrentSession();
+    sessionAudience() === audience && canMutateCurrentSession();
   if (!sessionId) return;
   const catalog = await loadTablePlayerCatalog();
   if (!catalog) return;
@@ -1820,6 +1845,7 @@ async function confirmAddPlayer() {
   const buyInRequests = new Map();
   let selectedName = "";
   let createdPlayer = false;
+  let confirmedOperationId = "";
   const values = await openModal({
     title: t("modal.addPlayerTitle"),
     description: t("modal.addPlayerDescription"),
@@ -1891,15 +1917,16 @@ async function confirmAddPlayer() {
       // A retry after a network timeout is the same command, not another buy-in.
       const key = JSON.stringify([selectedId, chips]);
       if (!buyInRequests.has(key)) buyInRequests.set(key, createRequestId());
-      const result = await buyIn({
-        sessionId, playerId: selectedId, chips, requestId: buyInRequests.get(key),
-      });
-      if (!result.ok) {
-        showNotice(describeError(result, t(createdPlayer ? "error.failedCreateAdd" : "error.failedAddPlayer")), "error");
+      const command = { sessionId, playerId: selectedId, chips, requestId: buyInRequests.get(key) };
+      const result = await buyIn(command);
+      if (!matchesBuyInAcknowledgement(result, command)) {
+        if (stillOnGame()) {
+          showNotice(result.ok ? t("error.invalidBuyInAcknowledgement") :
+            describeError(result, t(createdPlayer ? "error.failedCreateAdd" : "error.failedAddPlayer")), "error");
+        }
         return false;
       }
-
-      if (stillOnGame()) await refreshSessionFromServer(sessionId, null, { ledger: true, confirmedOperationID: result.body?.operation_id });
+      confirmedOperationId = result.body.operation_id;
       if (createdPlayer) tablePlayerCatalog = null;
       return true;
     },
@@ -1908,6 +1935,7 @@ async function confirmAddPlayer() {
   showNotice(t(createdPlayer ? "notice.playerCreatedAndAdded" : "notice.playerAdded", {
     name: selectedName,
   }), "success");
+  refreshAfterConfirmedBuyIn(sessionId, confirmedOperationId, stillOnGame);
 }
 
 async function confirmFinishSession() {

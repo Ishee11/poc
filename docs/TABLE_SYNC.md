@@ -3,6 +3,12 @@
 - A normal online buy-in, cash-out or undo still uses the original POST and
   idempotency key. Transport retries do not create a second operation. Reads
   are no longer tied to refreshing lobby rankings or the player directory.
+- For a repeat buy-in or adding a player with a first buy-in, the dialog
+  closes after the matching operation acknowledgement. The balance remains
+  at its last confirmed value until the ledger refresh arrives; a refresh
+  failure is reported separately from the already saved buy-in. Retrying
+  the same player and chip amount in the same open dialog reuses the
+  request ID if the acknowledgement was missing or invalid.
 - `GET /sessions/events` is a same-origin, view-authorized SSE stream scoped to
   one open active table. PostgreSQL notifies the application after the
   transaction commits. The stream carries no balance or history; the receiver

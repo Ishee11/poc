@@ -424,6 +424,8 @@ const translations = {
     "notice.selectPlayerAndChips":
       "Select a player and enter a valid chip amount.",
     "notice.buyInRecorded": "Buy in recorded for {name}.",
+    "notice.buyInRecordedRefreshPending": "Buy-in recorded. The displayed balance could not be refreshed.",
+    "error.invalidBuyInAcknowledgement": "Could not verify the buy-in. Retry with the same amount.",
     "notice.cashOutRecorded": "Cash out recorded for {name}.",
     "notice.buyInSavedLocally": "Buy in saved locally for {name} and queued for sync.",
     "notice.cashOutSavedLocally": "Cash out saved locally for {name} and queued for sync.",
@@ -1023,6 +1025,8 @@ const translations = {
     "notice.selectPlayerAndChips":
       "Выберите игрока и введите количество фишек.",
     "notice.buyInRecorded": "Бай-ин записан для {name}.",
+    "notice.buyInRecordedRefreshPending": "Бай-ин записан, но баланс пока не обновился.",
+    "error.invalidBuyInAcknowledgement": "Не удалось подтвердить бай-ин. Повтори с той же суммой.",
     "notice.cashOutRecorded": "Кэш-аут записан для {name}.",
     "notice.buyInSavedLocally": "Бай-ин для {name} сохранён на устройстве и ожидает синхронизации.",
     "notice.cashOutSavedLocally": "Кэш-аут для {name} сохранён на устройстве и ожидает синхронизации.",
