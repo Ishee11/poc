@@ -354,12 +354,17 @@ try {
   await assertTargets(device,['.session-player-sheet button']);
   await observeDurableBatch(device);
   const twoAttempts=attempts.length,twoCommitted=committed.length;
-  await choose(device,"double");
+  const doublePoint=await point(device,sheetAction("double"));
+  await touch(device,doublePoint);
+  // A second touch at the old sheet position must not fall through onto
+  // a different player's quick button or a newly opened confirmation.
+  await delay(35);await touch(device,doublePoint);
   const localTotal=baseline+300+2*nominal;
   await stateIs(device,`s.session?.totalChips===${localTotal} && s.sessionPendingCount===2`,"explicit double recorded offline");
   const queued=(await journal(device)).find(x=>x.sessionId===id);
   assert.ok(queued);
   assert.equal(queued.commands.length,2);
+  assert.equal(await evalJS(device,'document.querySelector("#modal-root").hidden'),true,"double tap through sheet opened another dialog");
   assert.equal(queued.snapshot.session.totalChips,localTotal);
   assert.ok(queued.commands.every(x=>x.kind==="buy_in"&&x.payload.player_id===c.player_id&&x.payload.chips===nominal));
   const twoIDs=queued.commands.map(x=>x.request_id);
