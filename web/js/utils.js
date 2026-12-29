@@ -260,6 +260,7 @@ function currentPath() {
   return `${window.location.pathname}${window.location.search}`;
 }
 
+let dialogInstanceSequence=0;
 export function openModal({
   title,
   description = "",
@@ -282,6 +283,7 @@ export function openModal({
   }
 
   const priorFocus = document.activeElement;
+  root.dataset.dialogInstance=String(++dialogInstanceSequence);
   root.hidden = false;
 
   const fieldMarkup = fields
@@ -402,6 +404,7 @@ export function openModal({
       viewport?.removeEventListener("scroll", fitViewport);
       root.hidden = true;
       delete root.dataset.submitting;
+      delete root.dataset.dialogInstance;
       root.innerHTML = "";
       if (app) app.inert = priorInert;
       if (priorFocus?.isConnected && !priorFocus.disabled) priorFocus.focus?.({ preventScroll: true });

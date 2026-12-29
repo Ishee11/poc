@@ -95,3 +95,30 @@ export function makeQuickIntentGuard({ now=()=>Date.now(), quietMs=QUICK_BUY_FEE
 }
 
 export const quickBuyGuard=makeQuickIntentGuard();
+
+// A trusted pointer gesture is bound to the semantic control at pointerdown,
+// not the element at the same coordinate after a viewport/sync layout shift.
+// Multiple fingers or a cancelled gesture cannot authorize a game action.
+export function makePointerIntentGate({now=()=>Date.now(),maxClickLagMs=1200}={}) {
+  const active=new Map();let completed=null;
+  return {
+    down(id,identity){
+      const token={id,identity,cancelled:active.size>0};
+      if(active.size)for(const other of active.values())other.cancelled=true;
+      active.set(id,token);completed=null;return token;
+    },
+    up(id,cancelled=false){
+      const token=active.get(id);
+      active.delete(id);
+      if(token)completed={...token,cancelled:token.cancelled||cancelled,at:now()};
+    },
+    click(identity){
+      const token=completed;completed=null;
+      const relevant=identity!==null||token?.identity!=null;
+      if(!relevant)return true;
+      return Boolean(token&&!token.cancelled&&now()-token.at<=maxClickLagMs&&token.identity===identity&&identity!==null);
+    },
+    hasActive(){return active.size>0;},
+    reset(){active.clear();completed=null;},
+  };
+}

@@ -4650,3 +4650,18 @@ body:has(#global-sync-bar[data-compact="true"]) #screen-session #session-sync-st
     #screen-session #players-wrap .session-player-primary,
     #session-last-record {border:1px solid ButtonText;}
 }
+
+/* A clean sync strip can disappear while a finger is down. Preserve only
+   its current geometry until that pointer's click/cancel resolves. Newly
+   arriving, larger warnings are never hidden by this temporary hold. */
+body[data-table-gesture-hold="true"] [data-table-gesture-element="true"] {
+    min-height: var(--table-gesture-height);
+}
+body[data-table-gesture-hold="true"] #global-sync-bar[data-table-gesture-element="true"][hidden],
+body[data-table-gesture-hold="true"] #session-sync-status[data-table-gesture-element="true"][hidden],
+body[data-table-gesture-hold="true"] #session-sync-status-detail[data-table-gesture-element="true"][hidden] {
+    display:block!important; visibility:hidden; pointer-events:none;
+}
+body[data-table-gesture-hold="true"]:has(#global-sync-bar[data-compact="true"]) #screen-session #session-sync-status[data-table-gesture-element="true"][data-sync-status="online_fresh"]:not(:has(button:not([hidden]))) {
+    display:flex!important;visibility:hidden;pointer-events:none;
+}

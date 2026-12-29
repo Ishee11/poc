@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readBuyInNominal,saveBuyInNominal,readLastSessionIntent,saveLastSessionIntent,noteSessionIntentAck,
-  resolveSessionIntentOperation,noteSessionIntentUndone,makeQuickIntentGuard,quickBuyKey } from "../web/js/session-workflow.js";
+  resolveSessionIntentOperation,noteSessionIntentUndone,makeQuickIntentGuard,quickBuyKey,makePointerIntentGate } from "../web/js/session-workflow.js";
 test("nominal has no guessed default, is explicit and scoped to account and table",()=>{
   assert.equal(readBuyInNominal("account:A","t1"),null);
   for(const amount of [0,-5,1.5,NaN,Number.MAX_SAFE_INTEGER+1,"5000"])assert.equal(saveBuyInNominal("account:A","t1",amount),false);
@@ -46,4 +46,25 @@ test("rapid repeated tap is suppressed until feedback ends; different players st
   done(true);assert.equal(guard.status(a),"saved");
   t+=399;assert.equal(guard.acquire(a),null);
   t+=1;assert.equal(guard.status(a),null);assert.ok(guard.acquire(a));
+});
+
+test("pointer identity binds the original player, amount, and action despite layout retargeting",()=>{
+  let t=1000;const guard=makePointerIntentGate({now:()=>t});
+  guard.down(3,"table:A:quick:5000");guard.up(3);
+  assert.equal(guard.click("table:C:quick:5000"),false);
+  guard.down(4,"table:A:open");guard.up(4);
+  assert.equal(guard.click("table:A:quick:5000"),false);
+  guard.down(5,"table:A:quick:5000");guard.up(5);
+  assert.equal(guard.click("table:A:quick:10000"),false);
+  guard.down(6,"table:A:open");guard.up(6);
+  assert.equal(guard.click("table:A:open"),true);
+  assert.equal(guard.click("table:A:open"),false,"a delayed/extra click cannot reuse a gesture");
+  guard.down(7,null);guard.up(7);
+  assert.equal(guard.click("table:C:quick:5000"),false,"disappearing warning cannot turn into a buy");
+  guard.down(8,"table:A:open");guard.down(9,"table:C:open");guard.up(8);guard.up(9);
+  assert.equal(guard.click("table:C:open"),false,"multitouch must not authorize action");
+  guard.down(10,"table:A:open");guard.up(10,true);
+  assert.equal(guard.click("table:A:open"),false);
+  guard.down(11,"table:A:open");guard.up(11);t+=1201;
+  assert.equal(guard.click("table:A:open"),false);
 });

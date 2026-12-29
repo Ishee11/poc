@@ -516,6 +516,7 @@ function updateSessionPlayerRow(view, player, mutable, nominal, settlement, pend
   view.status.className = `player-status ${player.in_game ? "in-game" : "settled"}`;
   view.primary.hidden=!mutable;
   view.primary.dataset.buyAmount=nominal??"";
+  view.primary.dataset.inGame=String(Boolean(player.in_game));
   const feedback=nominal&&quickBuyGuard.status(quickBuyKey(accountScope(),state.activeSessionId,playerId(player),nominal));
   view.primary.disabled=Boolean(feedback);
   view.primary.setAttribute("aria-busy",feedback==="saving"?"true":"false");

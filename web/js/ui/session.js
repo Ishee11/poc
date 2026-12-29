@@ -68,7 +68,8 @@ import {
 } from "../session-projection.js";
 import { state } from "../state.js";
 import {readBuyInNominal,saveBuyInNominal,readLastSessionIntent,saveLastSessionIntent,noteSessionIntentAck,
-  resolveSessionIntentOperation,noteSessionIntentUndone,quickBuyGuard,quickBuyKey,QUICK_BUY_FEEDBACK_MS} from "../session-workflow.js";
+  resolveSessionIntentOperation,noteSessionIntentUndone,quickBuyGuard,quickBuyKey,QUICK_BUY_FEEDBACK_MS,
+  makePointerIntentGate} from "../session-workflow.js";
 import { deriveSyncUIStatus, SYNC_UI_STATUSES } from "../sync-status.js";
 import { shouldUseLocalFirstSessionWrites } from "../rollout.js";
 import {
@@ -1607,18 +1608,88 @@ function renderPlayerSelect(selectId, players) {
 }
 
 let sheetPointerBlockUntil=0;
+const tablePointerGate=makePointerIntentGate({now:()=>performance.now()});
+let releaseGestureTimer=null;
+function releaseTableGestureGeometry(){
+  clearTimeout(releaseGestureTimer);releaseGestureTimer=null;
+  document.body.removeAttribute("data-table-gesture-hold");
+  for(const element of document.querySelectorAll("[data-table-gesture-element]")){
+    delete element.dataset.tableGestureElement;
+    element.style.removeProperty("--table-gesture-height");
+  }
+}
+function holdTableGestureGeometry(){
+  if(document.body.dataset.tableGestureHold==="true")return;
+  document.body.dataset.tableGestureHold="true";
+  for(const id of ["global-sync-bar","session-sync-status","session-sync-status-detail"]){
+    const element=document.getElementById(id);
+    const height=element?.getBoundingClientRect().height||0;
+    if(element&&height>0){
+      element.dataset.tableGestureElement="true";
+      element.style.setProperty("--table-gesture-height",Math.ceil(height)+"px");
+    }
+  }
+}
+function tableGestureIdentity(target){
+  if(document.body.dataset.screen!=="session"||!state.activeSessionId)return null;
+  let button=target.closest?.("button");
+  // A tap on an active player's text row opens that same player's sheet.
+  if(!button)button=target.closest?.("#players-wrap [data-open-player]")?.querySelector(".session-player-open:not([hidden])");
+  if(!button)return null;
+  const data=button.dataset;
+  let action=null;
+  if(data.sessionQuickBuyPlayer)action=["quick",data.sessionQuickBuyPlayer,data.buyAmount,data.inGame];
+  else if(data.sessionOpenPlayer)action=["player",data.sessionOpenPlayer];
+  else if(data.reverseOperation)action=["reverse",data.reverseOperation];
+  else if(data.sessionSheetAction||button.id==="modal-confirm-btn"||button.id==="modal-cancel-btn"){
+    const root=button.closest("#modal-root");
+    if(root){
+      const fields=button.id==="modal-confirm-btn"?[root.querySelector('[name="chips"]')?.value,
+        root.querySelector('[name="player_id"]')?.value,root.querySelector('[name="name"]')?.value]:[];
+      action=["dialog",root.dataset.dialogInstance,data.sessionSheetAction||button.id,...fields];
+    }
+  }else if(isSessionMutationControl(button))action=[button.id,data.requestId||""];
+  return action?JSON.stringify([accountScope(),state.activeSessionId,window.location.pathname,...action]):null;
+}
 export function initSessionActions() {
   desktopSessionLayout.addEventListener("change",syncActiveSessionDisclosure);
   window.addEventListener("poker-dialog-closed",event=>{
     if(event.detail?.pointer && document.body.dataset.screen==="session") sheetPointerBlockUntil=performance.now()+280;
   });
-  document.addEventListener("click",event=>{
-    if(!event.isTrusted||event.detail===0||performance.now()>=sheetPointerBlockUntil)return;
-    const button=event.target.closest?.("button");
-    if(button&&(button.id==="modal-confirm-btn"||isSessionMutationControl(button))){
-      event.preventDefault();event.stopImmediatePropagation();
+  document.addEventListener("pointerdown",event=>{
+    if(!event.isTrusted||event.button!==0)return;
+    tablePointerGate.down(event.pointerId,tableGestureIdentity(event.target));
+    if(document.body.dataset.screen==="session"){
+      clearTimeout(releaseGestureTimer);holdTableGestureGeometry();
     }
   },true);
+  const endPointer=(event,cancelled)=>{
+    if(!event.isTrusted)return;
+    tablePointerGate.up(event.pointerId,cancelled);
+    if(!tablePointerGate.hasActive()){
+      clearTimeout(releaseGestureTimer);
+      // The click normally follows pointerup immediately. Retain geometry
+      // until it is validated; a scroll/cancel has a bounded fallback.
+      releaseGestureTimer=setTimeout(releaseTableGestureGeometry,cancelled?0:350);
+    }
+  };
+  document.addEventListener("pointerup",event=>endPointer(event,false),true);
+  document.addEventListener("pointercancel",event=>endPointer(event,true),true);
+  document.addEventListener("click",event=>{
+    if(!event.isTrusted||event.detail===0)return;
+    const identity=tableGestureIdentity(event.target);
+    const matched=tablePointerGate.click(identity);
+    const button=event.target.closest?.("button");
+    const clickThrough=performance.now()<sheetPointerBlockUntil&&button&&
+      (button.id==="modal-confirm-btn"||isSessionMutationControl(button));
+    if(!matched||clickThrough){event.preventDefault();event.stopImmediatePropagation();}
+    if(!tablePointerGate.hasActive()){
+      clearTimeout(releaseGestureTimer);releaseGestureTimer=setTimeout(releaseTableGestureGeometry,0);
+    }
+  },true);
+  window.addEventListener("poker-screen-change",()=>{
+    if(document.body.dataset.screen!=="session"){tablePointerGate.reset();releaseTableGestureGeometry();}
+  });
   const more=document.getElementById("session-actions-more");
   document.addEventListener("click",event=>{if(more?.open&&!more.contains(event.target))more.open=false;});
   document.addEventListener("keydown",event=>{
