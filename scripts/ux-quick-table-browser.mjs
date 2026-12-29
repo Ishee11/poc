@@ -16,7 +16,7 @@ const id="table-quick-qa";
 const owner="synthetic-quick-qa";
 const names=["Алексей","Борис","Владимир","Геннадий","Дмитрий","Евгений","Константин Александрович"];
 const roster=names.map((name,i)=>({player_id:"fixture-player-"+i,name,player_name:name}));
-const [a,b,c]=roster;
+const [a,b,c,d]=roster;
 const openingAmount=1000, nominal=750;
 let finishedAt=null, finished=false, eventCount=0, lostAck=false, authEnabled=true;
 const epoch=Date.parse("2026-01-01T10:00:00Z");
@@ -317,7 +317,7 @@ try {
   await waitVisible(device,player(a),"player row");
 
   // Unset standard amount is a configuration flow, never a surprise buy-in.
-  const baseline=roster.length*openingAmount;
+  let baseline=roster.length*openingAmount;
   await tap(device,quick(a));
   await waitVisible(device,amount,"set explicit session default");
   assert.equal(await evalJS(device,`document.querySelector(${JSON.stringify(amount)}).value`),"");
@@ -390,8 +390,52 @@ try {
   assert.equal(committed[0].body.player_id,a.player_id);
   assert.equal(committed[0].body.chips,nominal);
   assert.equal(await evalJS(device,'document.querySelector("#modal-root").hidden'),true);
+  baseline+=nominal;
+
+  // A second *intentional* quick entry is legal after the feedback interval.
+  // Simulate a true accidental repeated tap at the same coordinate, but move
+  // a different player's button into that point BETWEEN the two gestures.
+  // Pointer identity alone cannot reject the second gesture in this case.
+  await until(device,'document.querySelector("#global-sync-bar").hidden',"verified first entry");
+  await evalJS(device,`(()=>{
+    const trace=window.__spatialTapTrace=[];
+    document.addEventListener("pointerdown",e=>{const b=e.target.closest?.("[data-session-quick-buy-player]");
+      if(b)trace.push({player:b.dataset.sessionQuickBuyPlayer,x:e.clientX,y:e.clientY,time:performance.now()});},true);
+  })()`);
+  const second=await point(device,quick(a));
+  await touch(device,second);
+  const oldPanelStyles=await evalJS(device,`(()=>{
+    const panel=document.querySelector(".session-players-panel");
+    const styles=[panel.style.transform,panel.style.transition];
+    panel.style.transition="none";return styles;
+  })()`);
+  try {
+    await evalJS(device,`(()=>{
+      const panel=document.querySelector(".session-players-panel"),q=document.querySelector(${JSON.stringify(quick(c))}),xy=${JSON.stringify(second)};
+      panel.style.transform="none";const r=q.getBoundingClientRect();
+      panel.style.transform="translateY("+(xy[1]-r.y-r.height/2)+"px)";
+      const hit=document.elementFromPoint(xy[0],xy[1])?.closest("[data-session-quick-buy-player]");
+      if(hit?.dataset.sessionQuickBuyPlayer!==${JSON.stringify(c.player_id)})throw Error("between-tap fixture did not relocate another player");
+    })()`);
+    await touch(device,second);
+  } finally {
+    await evalJS(device,`(()=>{const panel=document.querySelector(".session-players-panel");panel.style.transform=${JSON.stringify(oldPanelStyles[0])};panel.style.transition=${JSON.stringify(oldPanelStyles[1])};})()`);
+  }
+  // An intentional tap on a different row at a different point must still
+  // work; the spatial guard is not a global lock on adding chips.
+  const distinctPoint=await point(device,quick(d));
+  assert.ok(Math.hypot(distinctPoint[0]-second[0],distinctPoint[1]-second[1])>8);
+  await touch(device,distinctPoint);
+  const trace=await evalJS(device,'window.__spatialTapTrace.slice(0,3)');
+  assert.deepEqual(trace.map(x=>x.player),[a.player_id,c.player_id,d.player_id],
+    "fixture must send physical gestures to A then retarget C then distinct D");
+  assert.ok(trace[1].time-trace[0].time<=400,"retargeted second gesture must be within repeat interval");
+  await waitClean(device,3,baseline+2*nominal);
+  assert.deepEqual(committed.slice(1).map(x=>[x.body.player_id,x.body.chips]),[[a.player_id,nominal],[d.player_id,nominal]],
+    "spatial repeat must not write C; different coordinate D must remain usable");
+  baseline+=nominal; // The second intended A entry remains after undoing D.
   await waitVisible(device,"#session-last-record");
-  const own=committed[0].ack.operation_id;
+  const own=committed[2].ack.operation_id;
   // Real OperationDTO ledger rows omit request_id: only the mutation receipt
   // has it. Do not accidentally let the fixture mask a lost receipt mapping.
   assert.equal(ops.find(o=>o.id===own).request_id,undefined);
@@ -402,17 +446,17 @@ try {
   await refresh(device);
   await stateIs(device,`s.operations.some(o=>o.id===${JSON.stringify(unrelated.id)})`,"later unrelated record visible");
   await waitVisible(device,"#session-undo-last-btn");
-  assert.match(await evalJS(device,'document.querySelector("#session-last-record-text").textContent'),new RegExp(a.name));
+  assert.match(await evalJS(device,'document.querySelector("#session-last-record-text").textContent'),new RegExp(d.name));
   await tap(device,"#session-undo-last-btn");
   // Undo either explicitly confirms the identified operation or immediately
   // reverses it. If a sheet appears it must still identify the same person.
   await until(device,`!document.querySelector("#modal-root").hidden || (async()=>{const {state:s}=await import("/static/js/state.js");return s.session?.totalChips===${baseline+300}})()`,"targeted undo");
   if(await evalJS(device,modalOpen)){
-    assert.match(await evalJS(device,'document.querySelector("#modal-root").textContent'),new RegExp(a.name));
+    assert.match(await evalJS(device,'document.querySelector("#modal-root").textContent'),new RegExp(d.name));
     await tap(device,confirm);
   }
-  await waitClean(device,2,baseline+300);
-  assert.equal(committed[1].body.target_operation_id,own,"undo reversed an unrelated newer operation");
+  await waitClean(device,4,baseline+300);
+  assert.equal(committed[3].body.target_operation_id,own,"undo reversed an unrelated newer operation");
   assert.equal(rows().find(p=>p.player_id===b.player_id).buy_in,openingAmount+300);
 
   // Explicit double: queue offline. Verify exact session/account/player/nominal
