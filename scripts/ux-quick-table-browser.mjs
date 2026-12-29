@@ -14,15 +14,24 @@ import { setTimeout as delay } from "node:timers/promises";
 const web=fileURLToPath(new URL("../web/", import.meta.url));
 const id="table-quick-qa";
 const owner="synthetic-quick-qa";
-const names=["Алексей","Борис","Владимир","Геннадий","Дмитрий","Евгений","Константин Александрович"];
-const roster=names.map((name,i)=>({player_id:"fixture-player-"+i,name,player_name:name}));
-const [a,b,c,d]=roster;
+const names=["Алексей","Борис","Владимир","Геннадий","Дмитрий","Евгений","Константин Александрович","Иван","Лев","Михаил","Николай","Олег"];
+const catalog=names.map((name,i)=>({player_id:"fixture-player-"+i,name,player_name:name}));
+let roster=catalog.slice(0,7);
+const [a,b,c,d]=catalog;
 const openingAmount=1000, nominal=750;
-let finishedAt=null, finished=false, eventCount=0, lostAck=false, authEnabled=true;
+let finishedAt=null, finished=false, eventCount=0, lostAck=false, authEnabled=true, role="user", deleted=false, mayMutate=true;
 const epoch=Date.parse("2026-01-01T10:00:00Z");
 const nextTime=()=>new Date(epoch+(++eventCount)*1000).toISOString();
 const ops=roster.map((p,i)=>({id:"initial-"+i,type:"buy_in",player_id:p.player_id,chips:openingAmount,created_at:nextTime()})).reverse();
-const seen=new Map(), committed=[], attempts=[], fixtureErrors=[];
+const seen=new Map(), committed=[], attempts=[], fixtureErrors=[], adminAttempts=[];
+function resetFixture(count,accountRole="user"){
+  roster=catalog.slice(0,count);role=accountRole;deleted=false;finished=false;finishedAt=null;mayMutate=true;releaseLedger();
+  ops.splice(0,ops.length,...roster.map((p,i)=>({id:"initial-"+i,type:"buy_in",player_id:p.player_id,chips:openingAmount,created_at:nextTime()})).reverse());
+  seen.clear();committed.length=0;attempts.length=0;adminAttempts.length=0;
+}
+let holdNextBuyAck=null, ledgerMode="normal";
+const heldLedgerResponses=new Set();
+function releaseLedger(){for(const release of heldLedgerResponses)release();heldLedgerResponses.clear();ledgerMode="normal";}
 const streams=new Set();
 function rows(){
   const reversed=new Set(ops.filter(o=>o.type==="reversal").map(o=>o.reference_id));
@@ -37,7 +46,7 @@ function session(){
   const all=rows(),total_buy_in=all.reduce((s,p)=>s+p.buy_in,0),total_cash_out=all.reduce((s,p)=>s+p.cash_out,0);
   return {session_id:id,status:finished?"finished":"active",chip_rate:1,big_blind:100,currency:"RUB",
     total_buy_in,total_cash_out,total_chips:total_buy_in-total_cash_out,created_at:new Date(epoch).toISOString(),
-    ...(finished?{finished_at:finishedAt}:{}),can_mutate:true};
+    ...(finished?{finished_at:finishedAt}:{}),can_mutate:mayMutate};
 }
 function insert(type,player_id,chips,extra={}){
   const operation={id:"operation-"+(eventCount+1),type,player_id,chips,created_at:nextTime(),...extra};
@@ -62,6 +71,11 @@ const server=createServer(async(req,res)=>{
     try{
       for await(const chunk of req) data+=chunk;
       const body=JSON.parse(data);
+      if(path==="/admin/session"&&req.method==="DELETE"){
+        adminAttempts.push({path,method:req.method,sessionId:u.searchParams.get("session_id"),body});
+        assert.equal(role,"admin");assert.equal(u.searchParams.get("session_id"),id);assert.ok(body.request_id);
+        deleted=true;res.writeHead(204);return res.end();
+      }
       attempts.push({path,body});
       assertMutation(path,body,u.searchParams,req.headers);
       if(seen.has(body.request_id)){
@@ -94,21 +108,28 @@ const server=createServer(async(req,res)=>{
       }else throw Error("unexpected mutation "+path);
       seen.set(body.request_id,{path,body,ack});committed.push({path,body,ack});
       if(lostAck&&operation?.type==="buy_in"){lostAck=false;return res.destroy();}
+      if(holdNextBuyAck&&operation?.type==="buy_in"){
+        const held=holdNextBuyAck;holdNextBuyAck=null;await held;
+      }
       if(ack===null){res.writeHead(200);return res.end();}
       return json(ack);
     }catch(error){fixtureErrors.push(String(error));return json({error:"fixture_failure"},500);}
   }
   if(path==="/auth/config") return json({enabled:authEnabled,offline_first_version:1,offline_timestamp_version:1});
-  if(path==="/auth/me") return json({user:{id:owner,role:"user"}});
+  if(path==="/auth/me") return json({user:{id:owner,role}});
   if(path==="/account") return json({player:a,onboarding_required:false});
   if(path==="/sessions/events"){
     res.writeHead(200,{"content-type":"text/event-stream","cache-control":"no-store"});
     res.write('event: table\ndata: {"kind":"ready"}\n\n');streams.add(res);
-    req.on("close",()=>streams.delete(res));return;
+    res.on("close",()=>streams.delete(res));return;
   }
   if(path==="/push/config") return json({enabled:false});
-  if(path==="/sessions/ledger") return json({session:session(),players:rows(),operations:ops});
-  if(path==="/sessions") return json(u.searchParams.has("session_id")?session():[session()]);
+  if(path==="/sessions/ledger"){
+    if(ledgerMode==="hold")await new Promise(resolve=>heldLedgerResponses.add(resolve));
+    if(ledgerMode==="fail")return json({error:"temporarily_unavailable"},503);
+    return deleted?json({error:"session_not_found"},404):json({session:session(),players:rows(),operations:ops});
+  }
+  if(path==="/sessions") return u.searchParams.has("session_id")?(deleted?json({error:"session_not_found"},404):json(session())):json(deleted?[]:[session()]);
   if(path==="/sessions/players") return json(rows());
   if(path==="/sessions/operations") return json(ops);
   if(path==="/sessions/history"){
@@ -116,10 +137,10 @@ const server=createServer(async(req,res)=>{
     const revision=String(eventCount),page=ops.slice(offset,offset+limit);
     return json({operations:page,total:ops.length,has_more:offset+page.length<ops.length,revision});
   }
-  if(path==="/players") return json(roster);
+  if(path==="/players") return json(catalog);
   if(path==="/stats/sessions") return json([session()]);
   if(path==="/stats/players") return json(rows());
-  if(path==="/account/players/available") return json({players:roster});
+  if(path==="/account/players/available") return json({players:catalog});
   if(path.startsWith("/stats/")||path.startsWith("/players/")||path.startsWith("/account/")) return json([]);
   if(path==="/blinds-clock") return json({status:"idle",levels:[],remaining_seconds:0,current_level_index:-1});
   if(["/expenses","/sessions/settlement-transfers"].includes(path))return json([]);
@@ -158,14 +179,14 @@ function cdp(method,params={},sessionId) {
     proc.stdio[3].write(JSON.stringify({id,method,params,sessionId})+'\0');
   });
 }
-async function tab(width=390,height=844,browserContextId) {
+async function tab(width=390,height=844,browserContextId,path="/session/"+id) {
   const {targetId} = await cdp("Target.createTarget",{url:"about:blank",...(browserContextId?{browserContextId}:{})});
   const {sessionId} = await cdp("Target.attachToTarget",{targetId,flatten:true});
   await cdp("Runtime.enable",{},sessionId); await cdp("Page.enable",{},sessionId);
   await cdp("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:true,screenWidth:width,screenHeight:height},sessionId);
   await cdp("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:5},sessionId);
   await cdp("Network.enable",{},sessionId);
-  await cdp("Page.navigate",{url:origin+"/session/"+id},sessionId);
+  await cdp("Page.navigate",{url:origin+path},sessionId);
   return sessionId;
 }
 async function evalJS(t, expression) {
@@ -209,6 +230,26 @@ async function touch(t,xy){
   await touchStart(t,xy);await touchEnd(t);
 }
 const tap=async(t,selector) => touch(t,await point(t,selector));
+// A visual-only test perturbation: put an existing control under a physical
+// hit point and verify that the browser really hit it; restore before the next
+// deliberate action. Never changes the application's session or queue state.
+async function relocateControl(t,selector,xy){
+  const previous=await evalJS(t,`(()=>{
+    const e=document.querySelector(${JSON.stringify(selector)}),xy=${JSON.stringify(xy)};
+    if(!e)throw Error("missing fixture control");
+    const summary=e.tagName==="SUMMARY",host=summary?e.parentElement:e,ancestor=summary?host.closest('.session-summary-panel'):null;
+    const previous=[host.getAttribute("style"),ancestor?.getAttribute("style")??null];
+    if(summary){
+      const r=e.getBoundingClientRect();
+      host.style.cssText="position:relative;z-index:9999;transition:none;transform:translate("+(xy[0]-r.x-r.width/2)+"px,"+(xy[1]-r.y-r.height/2)+"px)";
+      if(ancestor){ancestor.style.position="relative";ancestor.style.zIndex="10000";}
+    }else host.style.cssText="position:fixed;left:"+(xy[0]-22)+"px;top:"+(xy[1]-22)+"px;width:44px;height:44px;min-width:44px;min-height:44px;margin:0;transform:none;transition:none;z-index:9999";
+    const hit=document.elementFromPoint(xy[0],xy[1]);
+    if(!e.contains(hit)){const diagnostic=JSON.stringify({rect:e.getBoundingClientRect().toJSON(),point:xy,hit:hit?.id||hit?.className});[host,ancestor].forEach((el,i)=>{if(el){if(previous[i]===null)el.removeAttribute("style");else el.setAttribute("style",previous[i]);}});throw Error("fixture failed to relocate "+${JSON.stringify(selector)}+diagnostic);}
+    return previous;
+  })()`);
+  return ()=>evalJS(t,`(()=>{const e=document.querySelector(${JSON.stringify(selector)}),summary=e.tagName==="SUMMARY",host=summary?e.parentElement:e,ancestor=summary?host.closest('.session-summary-panel'):null,previous=${JSON.stringify(previous)};[host,ancestor].forEach((el,i)=>{if(el){if(previous[i]===null)el.removeAttribute("style");else el.setAttribute("style",previous[i]);}});})()`);
+}
 
 const selector=(name,p)=>`[${name}="${p.player_id}"]`;
 const quick=p=>selector("data-session-quick-buy-player",p);
@@ -217,15 +258,33 @@ const sheetAction=kind=>`[data-session-sheet-action="${kind}"]`;
 const confirm="#modal-confirm-btn", cancel="#modal-cancel-btn", amount='#modal-form input[name="chips"]';
 const modalOpen='!document.querySelector("#modal-root").hidden';
 const stateIs=(t,condition,label)=>until(t,`(async()=>{const {state:s}=await import("/static/js/state.js");return (${condition})})()`,label);
-const testVisible=sel=>`(()=>{const e=document.querySelector(${JSON.stringify(sel)});return !!e && !e.closest('[hidden]') && e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0})()`;
+const testVisible=sel=>`(()=>{const e=document.querySelector(${JSON.stringify(sel)});if(!e||e.closest('[hidden]'))return false;
+  for(let n=e;n;n=n.parentElement){if(n.matches('details:not([open])')&&!n.querySelector(':scope > summary')?.contains(e))return false;}
+  const r=e.getBoundingClientRect();return e.checkVisibility({visibilityProperty:true,contentVisibilityAuto:true})&&r.width>0&&r.height>0})()`;
 const visible=(t,sel)=>evalJS(t,testVisible(sel));
 const waitVisible=(t,sel,label)=>until(t,testVisible(sel),label||sel);
-async function noMutationSince(t,attemptsBefore,ledgerBefore){
+const menu="#session-actions-more",menuTrigger=menu+" > summary",nominalAction="#session-buy-in-default-btn",addAction="#session-add-player-btn",deleteAction="#admin-delete-session-btn";
+const menuOpen=`document.querySelector(${JSON.stringify(menu)}).open`;
+async function openTableMenu(t){
+  if(!await evalJS(t,menuOpen))await tap(t,menuTrigger);
+  await until(t,menuOpen,"table actions expanded");
+}
+async function selectTableAction(t,selector){
+  await openTableMenu(t);await waitVisible(t,selector);await tap(t,selector);
+  await until(t,`!${menuOpen}`,"table actions collapsed after selection");
+}
+async function pressKey(t,key){
+  const props={key,code:key,windowsVirtualKeyCode:key==="Escape"?27:13};
+  await cdp("Input.dispatchKeyEvent",{type:"keyDown",...props,...(key==="Enter"?{text:"\r",unmodifiedText:"\r"}:{})},t);
+  await cdp("Input.dispatchKeyEvent",{type:"keyUp",...props},t);
+}
+async function noMutationSince(t,attemptsBefore,ledgerBefore,adminBefore=0){
   // Let any queued click/commit microtasks and frame work settle, without
   // testing the network endpoint by bypassing the actual controls.
   await delay(450);
   assert.equal(attempts.length,attemptsBefore,"preview or invalid action sent a write: "+JSON.stringify(attempts.slice(attemptsBefore)));
   assert.equal(committed.length,ledgerBefore,"preview or invalid action changed server ledger");
+  assert.equal(adminAttempts.length,adminBefore,"preview/cancel made an administrative mutation");
   assert.equal((await journal(t)).length,0,"preview or invalid action queued a durable command");
 }
 async function setAmount(t,value){
@@ -307,7 +366,297 @@ async function observeDurableBatch(t){
 async function readBatch(t){
   return evalJS(t,`(()=>{const probe=window.__quickQaTransactions;const result=probe.committed;probe.restore();return result})()`);
 }
+const rowGeometry=t=>evalJS(t,`(async()=>{
+    await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
+    const nodes=[...document.querySelectorAll('#players-wrap .player-row')];
+    return {rows:nodes.map(e=>{
+      const r=e.getBoundingClientRect(),css=getComputedStyle(e).transform,m=css==="none"?new DOMMatrix():new DOMMatrix(css);
+      // Existing .clickable-row:hover animates solely its own -1px Y offset.
+      // Assert this exact bound and remove ONLY it; a parent's status-driven
+      // displacement remains fully in the measured document coordinates.
+      if(m.a!==1||m.b!==0||m.c!==0||m.d!==1||m.e!==0||m.f>0||m.f < -1.0001)throw Error("Unexpected row transform "+css);
+      const layoutUnit=n=>Math.round(n*64)/64; // Chromium layout precision
+      return [layoutUnit(r.x),layoutUnit(r.y+scrollY-m.f),layoutUnit(r.width),layoutUnit(r.height)];
+    }),sync:[...document.querySelectorAll('#global-sync-bar,#session-sync-status,#session-sync-status-detail')].map(e=>[e.id,e.hidden,Math.round(e.getBoundingClientRect().height)])};
+  })()`);
+const warningTrigger="#session-sync-summary-btn",warningDialog="#session-connection-dialog";
+async function openConnectionStatus(t){
+  await waitVisible(t,warningTrigger,"actionable connection summary");await assertTargets(t,[warningTrigger]);
+  await tap(t,warningTrigger);await waitVisible(t,warningDialog,"connection detail dialog");
+  assert.ok(await visible(t,"#global-sync-bar")||await visible(t,"#session-sync-status"),"warning summary must reveal meaningful status details");
+  assert.equal(await evalJS(t,`document.querySelector(${JSON.stringify(warningDialog)}).matches(":modal")&&document.querySelector(${JSON.stringify(warningDialog)}).contains(document.activeElement)`),true,"connection details use a focused native modal");
+  await assertTargets(t,["#session-connection-close"]);
+}
+async function closeConnectionStatus(t,{touchRepeat=false}={}){
+  const xy=touchRepeat?await point(t,"#session-connection-close"):null;
+  if(touchRepeat)await touch(t,xy);else await pressKey(t,"Escape");
+  await until(t,`!${testVisible(warningDialog)}`,"connection detail closed");
+  // Native dialog close dispatch/focus restoration is asynchronous. Verify
+  // the restored focus before deliberately delivering a new physical tap,
+  // which may itself focus another underlying control without activating it.
+  if(await visible(t,warningTrigger))await until(t,`document.activeElement===document.querySelector(${JSON.stringify(warningTrigger)})`,"restore focus to visible connection summary");
+  if(touchRepeat){
+    await touch(t,xy);
+    assert.equal(await evalJS(t,modalOpen),false,"closing connection modal cannot click through into a gameplay dialog");
+  }
+  await delay(350);
+}
+const pulseTableConnection=async()=>{
+  const deadline=Date.now()+5000;let live;
+  do{live=[...streams].filter(stream=>!stream.destroyed&&!stream.writableEnded);if(!live.length)await delay(20);}while(!live.length&&Date.now()<deadline);
+  assert.ok(live.length>0,"fixture must establish the real table EventSource");
+  for(const stream of live)stream.write('event: heartbeat\ndata: {}\n\n');
+};
+async function checkChangingConnection(t,total){
+  // Simulate ordinary clean→pending→offline→reconciled on the same live
+  // table. The user must never find that a different player moved underneath
+  // an already chosen on-screen target when status changes.
+  const xy=await point(t,quick(a)),initial=await rowGeometry(t);
+  let releaseAck;holdNextBuyAck=new Promise(resolve=>releaseAck=resolve);
+  try{
+    await touch(t,xy);
+    await stateIs(t,`s.session?.totalChips===${total+nominal}&&s.sessionPendingCount===1`,"durable pending entry before connection loss");
+    const deadline=Date.now()+5000;while(holdNextBuyAck&&Date.now()<deadline)await delay(20);
+    assert.equal(holdNextBuyAck,null,"synthetic server held the first acknowledgement");
+    assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"clean-to-pending changes row positions");
+    await setOffline(t,true);await waitVisible(t,warningTrigger,"offline warning slot remains visible");
+    // While an unrelated physical press is in progress, move the actual
+    // offline warning trigger underneath the point. It must not be activated
+    // by a synthesized click intended for another element.
+    await delay(450); // isolate pointer identity from the earlier quick-repeat window
+    const neutralPoint=await point(t,'.session-active-roster-heading');await touchStart(t,neutralPoint);
+    let restoreWarning;
+    try{restoreWarning=await relocateControl(t,warningTrigger,neutralPoint);}
+    finally{await touchEnd(t);if(restoreWarning)await restoreWarning();}
+    assert.equal(await visible(t,warningDialog),false,"retargeted in-progress touch opened warning details");
+    assert.equal((await journal(t)).find(row=>row.sessionId===id)?.commands.length,1);
+    const offline=await rowGeometry(t);
+    assert.deepEqual(offline.rows,initial.rows,"pending-to-offline shifts players: "+JSON.stringify([initial,offline]));
+    await openConnectionStatus(t);
+    const warning=await evalJS(t,`document.querySelector(${JSON.stringify(warningDialog)}).innerText`);
+    assert.match(warning,/офлайн|нет сети|без сети|offline/i,"actual offline condition explained");
+    assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"connection details overlap/shift the underlying table");
+    await closeConnectionStatus(t,{touchRepeat:true});
+    const durable=(await journal(t)).find(row=>row.sessionId===id);
+    assert.equal(durable?.commands.length,1,"repeated close touch must not queue a second offline action");
+  }finally{releaseAck();holdNextBuyAck=null;}
+  await setOffline(t,false);await evalJS(t,'window.dispatchEvent(new Event("online"))');
+  await waitClean(t,1,total+nominal);await until(t,`!${testVisible(warningTrigger)}`,"verified recovered status quiet");
+  assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"offline-to-online reconciliation moves players");
+  // Real coherent ledger GET fails without changing stored gameplay data.
+  ledgerMode="fail";
+  try{
+    await refresh(t);await stateIs(t,'s.sessionRefreshStatus==="failed"',"actual coherent read failure");await pulseTableConnection();
+    await waitVisible(t,warningTrigger,"read failure warning discoverable");
+    assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"read failure warning moves player targets");
+    await openConnectionStatus(t);
+    assert.match(await evalJS(t,`document.querySelector(${JSON.stringify(warningDialog)}).innerText`),/свер|не удалось|провер|повтор|retry|verify|verification|failed/i,"coherent read failure is explained and actionable");
+    await closeConnectionStatus(t);
+  }finally{releaseLedger();}
+  await refresh(t);await stateIs(t,'s.sessionRefreshStatus==="fresh"&&s.sessionDataSource==="server"',"read recovered");await pulseTableConnection();
+  await until(t,`!${testVisible(warningTrigger)}`,"clean recovered warning summary disappears");
+  assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"read recovery moves player targets");
+  // Simulate elapsed >45s in a disposable browser clock, NOT by setting
+  // application state. Withhold future canonical reads and deliver a real
+  // SSE heartbeat to exercise the production freshness renderer. There are
+  // no new operations or invented permissions.
+  ledgerMode="hold";
+  try{
+    await evalJS(t,'window.__qaRealNow=Date.now;Date.now=()=>window.__qaRealNow()+46000');
+    await pulseTableConnection();
+    await stateIs(t,'Date.now()-Date.parse(s.sessionLastConfirmedAt)>45000&&s.sessionRefreshStatus!=="failed"&&s.apiReachable===true',"verified server view has aged past 45 seconds");
+    await waitVisible(t,warningTrigger,"stale-but-connected status must be discoverable");
+    assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"45s stale status moves player targets");
+    await openConnectionStatus(t);
+    assert.match(await evalJS(t,`document.querySelector(${JSON.stringify(warningDialog)}).innerText`),/свер|давно|не обнов|провер|verify|verification|stale/i,"stale-but-connected condition is not mislabeled as healthy");
+    await closeConnectionStatus(t);
+  }finally{await evalJS(t,'Date.now=window.__qaRealNow;delete window.__qaRealNow');releaseLedger();}
+  await refresh(t);await stateIs(t,'s.sessionRefreshStatus==="fresh"&&s.sessionDataSource==="server"',"fresh table after clock fixture restored");await pulseTableConnection();
+  await until(t,`!${testVisible(warningTrigger)}`,"stale warning clears only on verified recovery");
+  assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"recovery after stale status moves player targets");
+  assert.equal(committed.length,1,"only one intended buy-in across all connection transitions");
+  assert.equal((await journal(t)).length,0,"no duplicate or stranded commands after recovery");
+  console.log("PASS stable row layout while online-pending, offline-pending, ledger read error, and stale >45s; all warnings reachable and one exact buy-in");
+}
+// The screenshot complaint concerned the always-visible clutter, not loss of
+// capabilities. Re-enter fresh 0/1/12-player tables through the actual PWA
+// session route, with isolated storage per scenario and admin privileges only
+// in these synthetic fixtures. Exercise hidden actions via the visible menu.
+async function compactTableScenario(count,width,height){
+  resetFixture(count,"admin");
+  const {browserContextId}=await cdp("Target.createBrowserContext",{});
+  try{
+    const fromLobby=count===1&&width===390;
+    const t=await tab(width,height,browserContextId,fromLobby?"/":"/session/"+id),total=count*openingAmount;
+    if(fromLobby){
+      await until(t,`document.body.dataset.screen==="lobby"&&document.querySelector("#active-session-select").value===${JSON.stringify(id)}&&${testVisible("#open-workspace-btn")}`,"PWA home shows current session");
+      await tap(t,"#open-workspace-btn");
+      await until(t,`location.pathname===${JSON.stringify("/session/"+id)}`,"continue current session as user does");
+    }
+    await stateIs(t,`s.session?.id===${JSON.stringify(id)} && s.players.length===${count} && s.session.totalChips===${total} && s.adminMode && s.replayIdentityVerified && s.localRuntimeStatus==="available"`,"verified compact fixture");
+    await until(t,'!!navigator.serviceWorker.controller && document.querySelector("#global-sync-bar").hidden',"quiet healthy fixture");
+    assert.equal(await evalJS(t,`document.documentElement.scrollWidth<=innerWidth+1&&document.querySelectorAll('#players-wrap .player-row').length===${count}`),true);
+    assert.equal(await evalJS(t,'document.querySelector("#active-roster-count").textContent'),String(count));
+    assert.equal(await evalJS(t,menuOpen),false);
+    await assertTargets(t,[menuTrigger]);
+    assert.match(await evalJS(t,`document.querySelector(${JSON.stringify(menuTrigger)}).getAttribute('aria-label')||''`),/действ|меню|actions|menu/i);
+    for(const selector of [nominalAction,addAction,deleteAction,"#finish-session-hint","#session-last-record"])
+      assert.equal(await visible(t,selector),false,`${selector} must not occupy the normal table`);
+    assert.equal(await visible(t,"#finish-session-btn"),true,"finish remains discoverable");
+    assert.equal(await evalJS(t,'document.querySelector("#operations-panel").open'),false,"journal remains collapsed on phone");
+    assert.equal(await evalJS(t,'document.querySelector("#session-operations-count").textContent'),String(count));
+    if(count)await assertTargets(t,[quick(a),player(a)]);
+    // Keyboard and trusted touch both expose the native disclosure, and Escape
+    // returns focus to its named trigger rather than keeping focus hidden.
+    await evalJS(t,`document.querySelector(${JSON.stringify(menuTrigger)}).focus({preventScroll:true})`);
+    await pressKey(t,"Enter");await until(t,menuOpen,"keyboard expands table menu");
+    for(const action of [nominalAction,addAction,deleteAction])await waitVisible(t,action);
+    await assertTargets(t,[nominalAction,addAction,deleteAction]);
+    await pressKey(t,"Escape");await until(t,`!${menuOpen}`,"Escape closes table menu");
+    assert.equal(await evalJS(t,`document.activeElement===document.querySelector(${JSON.stringify(menuTrigger)})`),true);
+    // Opening the disclosure is popup-only: it must not shift the underlying
+    // table/row actions, especially while another finger is about to tap.
+    const menuPoint=await point(t,menuTrigger);
+    const geometry=()=>evalJS(t,`(async()=>{
+      await document.fonts.ready;await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
+      const header=document.querySelector('.session-quick-actions').getBoundingClientRect();
+      return {header:[header.width,header.height],rows:[document.querySelector('.session-players-panel'),...document.querySelectorAll('#players-wrap .player-row')].map(e=>{const r=e.getBoundingClientRect();return [r.x,r.y+scrollY,r.width,r.height]})};
+    })()`);
+    const closedGeometry=await geometry();
+    await touch(t,menuPoint);await until(t,menuOpen,"touch opens actions");
+    const expandedGeometry=await geometry();
+    assert.deepEqual(expandedGeometry,closedGeometry,"opening menu shifted the roster (previous/current): "+JSON.stringify([closedGeometry,expandedGeometry]));
+    await tap(t,'.session-active-roster-heading');await until(t,`!${menuOpen}`,"outside tap closes table menu");
+    assert.deepEqual(await geometry(),closedGeometry,"closing menu shifted roster");
+    await noMutationSince(t,0,0);
+    // Add and set nominal remain accessible, including an empty table. Opening
+    // and cancellation are previews only; no direct/queued operations.
+    await selectTableAction(t,addAction);await waitVisible(t,'#modal-form select[name="player_id"]');
+    await closeDialog(t);await noMutationSince(t,0,0);
+    await selectTableAction(t,nominalAction);await waitVisible(t,amount);
+    await setAmount(t,nominal);await tap(t,confirm);await until(t,`!${modalOpen}`,"nominal saved");
+    await noMutationSince(t,0,0);
+    if(count)assert.match(await evalJS(t,`document.querySelector(${JSON.stringify(quick(a))}).textContent`),/750/);
+    assert.equal(await visible(t,"#finish-session-hint"),false,"nominal configuration did not expose a blocker");
+    await tap(t,"#finish-session-btn");await until(t,modalOpen,"finish review on demand");
+    assert.ok(await visible(t,".session-finish-review"));
+    if(count){
+      const description=await evalJS(t,'document.querySelector("#modal-description").textContent');
+      assert.match(description,/Сначала выведите оставшиеся фишки|First record the rest of the chips/i);
+      assert.ok(description.replace(/[^0-9]/g,"").includes(String(total)),"actual remaining chips in review");
+      assert.equal(await visible(t,confirm),false,"nonzero balance must not expose a finish confirmation");
+    }else{
+      await waitVisible(t,confirm,"zero balance may explicitly confirm finish");
+      assert.equal(await evalJS(t,`document.querySelector(${JSON.stringify(confirm)}).disabled`),false);
+    }
+    await closeDialog(t);await noMutationSince(t,0,0);
+    assert.equal(await visible(t,"#finish-session-hint"),false,"cancelled review does not leave a permanent warning");
+    // Deletion must be an admin menu action, not an always-visible red block.
+    // A rapid repeated physical tap at its old coordinates must never submit
+    // a delete or any other ledger operation without explicit confirmation.
+    await openTableMenu(t);const oldPoint=await point(t,deleteAction);
+    await touch(t,oldPoint);await until(t,modalOpen,"delete confirmation from the menu");
+    await until(t,`!${menuOpen}`,"delete selected from the menu");
+    await touch(t,oldPoint);await noMutationSince(t,0,0);
+    if(!await evalJS(t,modalOpen)){
+      // The first verified confirmation may have been dismissed by this
+      // outside tap. Deliberately reopen to test the separate cancel control.
+      await selectTableAction(t,deleteAction);await until(t,modalOpen,"new delete confirmation");
+    }
+    assert.match(await evalJS(t,'document.querySelector("#modal-description").textContent'),/все её операции|все ее операции|all its operations/i);
+    assert.match(await evalJS(t,'document.querySelector("#modal-description").textContent'),/нельзя отменить|cannot be undone/i);
+    await waitVisible(t,confirm);await assertTargets(t,[confirm,cancel]);
+    await noMutationSince(t,0,0);await closeDialog(t);await noMutationSince(t,0,0);
+    assert.equal(await visible(t,deleteAction),false,"closing confirmation does not reopen clutter");
+    assert.equal(await evalJS(t,`document.activeElement===document.querySelector(${JSON.stringify(menuTrigger)})`),true,"restore focus to visible menu trigger");
+    if(count===12&&width===390)await checkChangingConnection(t,total);
+    if(count===1&&width===390){
+      // On a cached, verified table, common actions remain available offline;
+      // destructive administrative deletion may not be queued or executed.
+      await setOffline(t,true);await openConnectionStatus(t);await closeConnectionStatus(t);
+      await openTableMenu(t);
+      for(const action of [nominalAction,addAction])await waitVisible(t,action);
+      if(await visible(t,deleteAction)&&!await evalJS(t,`document.querySelector(${JSON.stringify(deleteAction)}).disabled`)){
+        await selectTableAction(t,deleteAction);await delay(450);assert.equal(await evalJS(t,modalOpen),false,"offline delete confirmation must not allow deletion");
+      } else await pressKey(t,"Escape");
+      await selectTableAction(t,addAction);await waitVisible(t,'#modal-form select[name="player_id"]');
+      // A real preceding offline admin warning must not cover the modal's
+      // cancellation control, even on a shorter available keyboard viewport.
+      if(await visible(t,"#page-notice")){
+        const separated=()=>evalJS(t,`(()=>{const n=document.querySelector('#page-notice').getBoundingClientRect(),c=document.querySelector('#modal-cancel-btn').getBoundingClientRect();return n.bottom<=c.top||n.top>=c.bottom||n.right<=c.left||n.left>=c.right})()`);
+        assert.equal(await separated(),true,"notice overlaps Cancel");
+        await cdp("Emulation.setDeviceMetricsOverride",{width:390,height:410,deviceScaleFactor:1,mobile:true,screenWidth:390,screenHeight:844},t);
+        await evalJS(t,'new Promise(requestAnimationFrame).then(()=>new Promise(requestAnimationFrame))');
+        assert.equal(await separated(),true,"notice overlaps Cancel on keyboard-sized viewport");
+        await closeDialog(t);
+        await cdp("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true,screenWidth:390,screenHeight:844},t);
+      }else await closeDialog(t);
+      await noMutationSince(t,0,0);
+      await setOffline(t,false);await evalJS(t,'window.dispatchEvent(new Event("online"))');
+      await until(t,'document.querySelector("#global-sync-bar").hidden',"reconnected quiet table");
+      await tap(t,quick(a));await waitClean(t,1,total+nominal);await waitVisible(t,"#session-last-record");
+      await waitVisible(t,"#session-undo-last-btn");
+      assert.match(await evalJS(t,'document.querySelector("#session-last-record-text").textContent'),/Алексей/);
+      assert.match(await evalJS(t,'document.querySelector("#session-last-record-text").textContent'),/750/);
+      await assertTargets(t,["#session-undo-last-btn"]);
+      assert.equal(await evalJS(t,'document.querySelector("#session-operations-count").textContent'),"2");
+      // A receipt is temporary; the game log remains complete and reversible.
+      await until(t,`!${testVisible("#session-last-record")}`,"recent compact receipt expires");
+      await tap(t,"#operations-panel > summary");
+      const actual=committed[0].ack.operation_id;
+      await waitVisible(t,`[data-reverse-operation="${actual}"]`);
+      assert.equal(await evalJS(t,'document.querySelector("#session-operations-count").textContent'),"2");
+      assert.equal(committed.length,1);
+      // Explicitly confirm deletion only against this synthetic table, making
+      // sure the existing admin permission, target, request and navigation
+      // contract still works after relocating the trigger.
+      await selectTableAction(t,deleteAction);await waitVisible(t,confirm);
+      await noMutationSince(t,1,1);
+      await tap(t,confirm);await until(t,'document.body.dataset.screen==="lobby"',"confirmed synthetic deletion navigates home");
+      assert.equal(adminAttempts.length,1);assert.equal(adminAttempts[0].sessionId,id);assert.ok(deleted);
+      assert.equal(committed.length,1);
+    }
+  }finally{await cdp("Target.disposeBrowserContext",{browserContextId});}
+  console.log(`PASS compact table ${width}×${height}, ${count} players: hidden clutter, accessible menu, preview/cancel safety`);
+}
+async function restrictedTableScenario(accountRole,isFinished){
+  resetFixture(1,accountRole);
+  if(isFinished){insert("cash_out",a.player_id,openingAmount);finished=true;finishedAt=nextTime();}
+  else mayMutate=false;
+  const {browserContextId}=await cdp("Target.createBrowserContext",{});
+  try{
+    const t=await tab(375,667,browserContextId);
+    await stateIs(t,`s.session?.id===${JSON.stringify(id)} && s.session.status===${JSON.stringify(isFinished?"finished":"active")} && s.players.length===1 && s.authChecked && s.adminMode===${accountRole==="admin"} && s.session.canMutate===${mayMutate}`,"restricted fixture");
+    await until(t,'!!navigator.serviceWorker.controller',"fixture shell ready");
+    for(const selector of [nominalAction,addAction,"#finish-session-btn","#session-last-record",quick(a),player(a)])
+      assert.equal(await visible(t,selector),false,`${selector} must not be a gameplay action on restricted/finished table`);
+    assert.equal(await visible(t,deleteAction),false,"delete never permanent");
+    if(isFinished){
+      await waitVisible(t,"#session-finished-preview","finished game results retained");
+      assert.match(await evalJS(t,'document.querySelector("#session-finished-preview").textContent'),/Алексей/);
+      assert.equal(await evalJS(t,'document.querySelector("#session-finished-preview .settlement-balance-row strong").classList.contains("profit-neutral")'),true);
+    }else await waitVisible(t,"#session-read-only-hint","read-only notice remains actionable");
+    if(accountRole==="admin"&&isFinished){
+      await waitVisible(t,menuTrigger,"finished admin menu available");
+      await openTableMenu(t);await waitVisible(t,deleteAction);await assertTargets(t,[menuTrigger,deleteAction]);
+      for(const selector of [nominalAction,addAction])assert.equal(await visible(t,selector),false,"finished menu only administrative actions");
+      await selectTableAction(t,deleteAction);await waitVisible(t,confirm);
+      assert.match(await evalJS(t,'document.querySelector("#modal-description").textContent'),/нельзя отменить|cannot be undone/i);
+      await noMutationSince(t,0,0);await closeDialog(t);
+      assert.equal(await visible(t,deleteAction),false);
+      assert.equal(await evalJS(t,`document.activeElement===document.querySelector(${JSON.stringify(menuTrigger)})`),true);
+    }else{
+      assert.equal(await visible(t,menuTrigger),false,"non-admin read-only/finished table has no empty action menu");
+      assert.equal(await visible(t,"#admin-reopen-session-btn"),false);
+    }
+    await noMutationSince(t,0,0);
+  }finally{await cdp("Target.disposeBrowserContext",{browserContextId});}
+  console.log(`PASS restricted table ${accountRole}, ${isFinished?"finished":"read-only"}: permission and results retained, no writes`);
+}
 try {
+  for(const [accountRole,isFinished] of [["admin",true],["user",true],["user",false]])await restrictedTableScenario(accountRole,isFinished);
+  for(const [count,width,height] of [[0,375,667],[0,390,844],[1,375,667],[1,390,844],[12,375,667],[12,390,844]])await compactTableScenario(count,width,height);
+  resetFixture(7);
   const device=await tab(390,844);
   await stateIs(device,`s.session?.id===${JSON.stringify(id)} && s.session?.totalChips===${roster.length*openingAmount} && s.players.length===7 && s.replayIdentityVerified===true && s.localRuntimeStatus==="available"`,"verified durable table");
   await until(device,'!!navigator.serviceWorker.controller',"offline shell installed");
@@ -323,14 +672,16 @@ try {
   assert.equal(await evalJS(device,`document.querySelector(${JSON.stringify(amount)}).value`),"");
   await closeDialog(device);
   await noMutationSince(device,0,0);
-  await tap(device,"#session-buy-in-default-btn");
+  await selectTableAction(device,nominalAction);
   await waitVisible(device,amount);
   await setAmount(device,nominal);
   await tap(device,confirm);
   await until(device,'document.querySelector("#modal-root").hidden',"default saved");
   await noMutationSince(device,0,0);
   assert.match(await evalJS(device,`document.querySelector(${JSON.stringify(quick(a))}).textContent`),/750/);
-  await assertTargets(device,[quick(a),player(a),"#session-buy-in-default-btn"]);
+  await assertTargets(device,[quick(a),player(a),menuTrigger]);
+  await openTableMenu(device);await assertTargets(device,[nominalAction,addAction]);
+  assert.equal(await visible(device,deleteAction),false,"non-admin may not have deletion in the popover");await pressKey(device,"Escape");
 
   // Reproduce the actual synchronized-warning collapse race: in Chromium
   // a trusted touch's pointerup may retain implicit capture A, yet the
@@ -381,9 +732,27 @@ try {
 
   // A true physical double tap (same hit point, rapid second tap) must not
   // become two intentional entries. No extra confirmation modal on standard.
+  // Hold a real server acknowledgement after its single durable mutation to
+  // exercise ordinary healthy syncing, rather than relying on luck to catch
+  // UI movement between the physical touches. Geometry must stay stable even
+  // when the local pending projection and verified server view alternate.
   const xy=await point(device,quick(a));
-  await touch(device,xy);await delay(35);await touch(device,xy);
+  const beforeAck=await rowGeometry(device);let releaseAck;
+  holdNextBuyAck=new Promise(resolve=>releaseAck=resolve);
+  let pendingGeometry;
+  try{
+    await touch(device,xy);await delay(35);await touch(device,xy);
+    await stateIs(device,`s.session?.totalChips===${baseline+nominal}&&s.sessionPendingCount===1`,"durable buy-in while online server response is held");
+    const deadline=Date.now()+5000;while(holdNextBuyAck&&Date.now()<deadline)await delay(20);
+    assert.equal(holdNextBuyAck,null,"synthetic server received the one buy-in and held its response");
+    assert.equal(committed.length,1);
+    pendingGeometry=await rowGeometry(device);
+  }finally{releaseAck();holdNextBuyAck=null;}
   await waitClean(device,1,baseline+nominal);
+  await until(device,'document.querySelector("#global-sync-bar").hidden',"healthy reconciled table");
+  const afterAck=await rowGeometry(device);
+  assert.deepEqual(pendingGeometry.rows,beforeAck.rows,"ordinary pending entry shifts player hit targets: "+JSON.stringify([beforeAck,pendingGeometry]));
+  assert.deepEqual(afterAck.rows,beforeAck.rows,"acknowledgement shifts player hit targets: "+JSON.stringify([beforeAck,afterAck]));
   await delay(450);
   assert.equal(committed.length,1,"accidental double tap created two entries");
   assert.equal(attempts.length,1,"ordinary quick action unexpectedly sent multiple requests");
@@ -403,7 +772,17 @@ try {
       if(b)trace.push({player:b.dataset.sessionQuickBuyPlayer,x:e.clientX,y:e.clientY,time:performance.now()});},true);
   })()`);
   const second=await point(device,quick(a));
+  // Even a non-financial disclosure must not open when the second physical
+  // tap at a just-accepted quick action's coordinates is visually retargeted.
+  const disclosure="#session-table-info > summary";
+  assert.equal(await evalJS(device,'document.querySelector("#session-table-info").open'),false);
+  await evalJS(device,`(()=>{window.__spatialDisclosureTrace=[];document.addEventListener("pointerdown",e=>{if(e.target.closest?.(${JSON.stringify(disclosure)}))window.__spatialDisclosureTrace.push({x:e.clientX,y:e.clientY,time:performance.now()})},true);})()`);
   await touch(device,second);
+  const restoreDisclosure=await relocateControl(device,disclosure,second);
+  try{await touch(device,second);}finally{await restoreDisclosure();}
+  assert.equal(await evalJS(device,'document.querySelector("#session-table-info").open'),false,"second tap retargeted to table parameters and unexpectedly expanded layout");
+  const disclosureTrace=await evalJS(device,'[window.__spatialTapTrace[0],window.__spatialDisclosureTrace[0]]');
+  assert.ok(disclosureTrace[1]&&Math.hypot(disclosureTrace[1].x-disclosureTrace[0].x,disclosureTrace[1].y-disclosureTrace[0].y)<=8&&disclosureTrace[1].time-disclosureTrace[0].time<=400,"real retargeted disclosure touch must be at the original point in the guard window");
   const oldPanelStyles=await evalJS(device,`(()=>{
     const panel=document.querySelector(".session-players-panel");
     const styles=[panel.style.transform,panel.style.transition];
@@ -462,7 +841,7 @@ try {
   // Explicit double: queue offline. Verify exact session/account/player/nominal
   // and observe a single durable commit containing both *distinct* IDs.
   await setOffline(device,true);
-  await waitVisible(device,"#global-sync-bar","offline warning is not suppressed");
+  await openConnectionStatus(device);await closeConnectionStatus(device);
   await openSheet(device,c);
   await assertTargets(device,['.session-player-sheet button']);
   await observeDurableBatch(device);
@@ -613,7 +992,7 @@ try {
   try {
     const direct=await tab(390,844,browserContextId);
     await stateIs(direct,`!s.authUiEnabled && s.authChecked && s.session?.id===${JSON.stringify(id)} && s.sessionDataSource==="server" && s.session.totalChips===1000`,"public online table");
-    await tap(direct,"#session-buy-in-default-btn");await waitVisible(direct,amount);
+    await selectTableAction(direct,nominalAction);await waitVisible(direct,amount);
     await setAmount(direct,600);await tap(direct,confirm);
     await until(direct,'document.querySelector("#modal-root").hidden',"public default saved");
     await delay(350);
@@ -641,6 +1020,7 @@ try {
       await Promise.race([exited, delay(1000)]);
     }
   } finally {
+    releaseLedger();
     server.closeAllConnections();
     server.close();
     await rm(profile,{recursive:true,force:true,maxRetries:8,retryDelay:200});

@@ -35,7 +35,7 @@ import {
   readSessionSnapshot,
 } from "../scoped-local-db.js";
 import { scopedClient, currentScopeUsable, readViewCache, writeViewCache, rememberLocalPlayer, readLocalPlayerCatalog, markLocalStorageFailure, storageMayContainCommands } from "../scoped-local-db.js";
-import { canQueueOffline, gameWritesSupported, accountScope, hasOfflineGrant, expectedAccount } from "../offline-identity.js";
+import { canQueueOffline, gameWritesSupported, accountScope, hasOfflineGrant, expectedAccount, readOfflineGrant } from "../offline-identity.js";
 import {
   ERROR_KINDS,
   createRequestId,
@@ -68,9 +68,9 @@ import {
 } from "../session-projection.js";
 import { state } from "../state.js";
 import {readBuyInNominal,saveBuyInNominal,readLastSessionIntent,saveLastSessionIntent,noteSessionIntentAck,
-  resolveSessionIntentOperation,noteSessionIntentUndone,quickBuyGuard,quickBuyKey,QUICK_BUY_FEEDBACK_MS,
+  resolveSessionIntentOperation,noteSessionIntentUndone,lastIntentReceiptRemaining,quickBuyGuard,quickBuyKey,QUICK_BUY_FEEDBACK_MS,
   makePointerIntentGate,makeSpatialQuickIntentGuard} from "../session-workflow.js";
-import { deriveSyncUIStatus, SYNC_UI_STATUSES } from "../sync-status.js";
+import { deriveSyncUIStatus, SYNC_UI_STATUSES, quietActiveTableSync } from "../sync-status.js";
 import { shouldUseLocalFirstSessionWrites } from "../rollout.js";
 import {
   describeError,
@@ -87,6 +87,7 @@ import {
   routeToSessionResults,
   setScreen,
   showNotice,
+  renderTableConnectionPresentation,
   withLoading,
   playerId,
   playerName,
@@ -672,6 +673,16 @@ function renderTableWorkflowControls(mutable) {
   const button=document.getElementById("session-buy-in-default-btn");
   const nominal=readBuyInNominal(accountScope(),state.activeSessionId);
   if(button){button.hidden=!mutable;button.textContent=nominal?t("session.buyInDefault",{amount:formatNumber(nominal)}):t("session.setBuyInDefault");}
+  const actions=document.getElementById("session-player-actions");
+  if(actions)actions.hidden=!mutable;
+  const adminPanel=document.getElementById("session-delete-admin-panel");
+  const adminAllowed=Boolean(state.adminMode&&!tableFrozen()&&!state.session?.localFinishPending);
+  if(adminPanel)adminPanel.hidden=!adminAllowed;
+  const menu=document.getElementById("session-actions-more");
+  if(menu){
+    menu.hidden=!mutable&&!adminAllowed;
+    if(menu.hidden)menu.open=false;
+  }
   const details=document.getElementById("session-table-info");
   const key=JSON.stringify([accountScope(),state.activeSessionId]);
   if(details&&(key!==tableInfoKey||mutable!==tableInfoMutable)){
@@ -711,9 +722,7 @@ export function renderSession() {
   const status = document.getElementById("workspace-status");
   const finishButton = document.getElementById("finish-session-btn");
   const finishHint = document.getElementById("finish-session-hint");
-  const adminDeletePanel = document.getElementById("session-delete-admin-panel");
   const resultsButton = document.getElementById("session-open-results-btn");
-  const playerActions = document.getElementById("session-player-actions");
   const playerActionsHint = document.getElementById("session-player-actions-hint");
   const playerActionSwitch = document.querySelector(".session-action-switch");
   const finishActions = document.getElementById("session-finish-actions");
@@ -726,6 +735,7 @@ export function renderSession() {
   if(rosterCount) rosterCount.textContent=formatNumber(state.players.length);
 	const canMutate = canMutateCurrentSession();
   const onTable = Number(session.totalChips) || 0;
+  if(workspace)workspace.dataset.sessionMutable=String(isActive&&canMutate);
 
   if (titleDate) {
     titleDate.textContent = formatSessionDate(playedStartAt(session));
@@ -782,10 +792,11 @@ export function renderSession() {
   if (finishButton) finishButton.disabled = !isActive || !canMutate;
   if (finishActions) finishActions.hidden = !isActive || !canMutate;
   if (finishHint) {
-    finishHint.hidden = !isActive || onTable === 0;
-    finishHint.textContent = finishHint.hidden ? "" : t("notice.cannotFinish",{chips:formatNumber(onTable)});
+    // The remaining chips are already visible. Explain any blocker only
+    // when the user explicitly opens the finish review.
+    finishHint.hidden = true;
+    finishHint.textContent = "";
   }
-  if (playerActions) playerActions.hidden = !isActive || !canMutate;
   if (playerActionsHint) playerActionsHint.hidden = !isActive || !canMutate;
   if (playerActionSwitch) playerActionSwitch.hidden = true;
   renderTableWorkflowControls(isActive&&canMutate);
@@ -794,7 +805,6 @@ export function renderSession() {
 		if (hint) { hint.hidden=canMutate; hint.textContent=t(tableFrozen()?"session.waitingForSync":"session.readOnly"); }
 	}
   if (moneyPanel) moneyPanel.hidden = session.status !== "finished";
-  if (adminDeletePanel) adminDeletePanel.hidden = !state.adminMode;
   if (resultsButton) resultsButton.hidden = true;
 
   bindAdminSessionConfigEditor(chipRateCard);
@@ -858,7 +868,12 @@ export function renderSessionSyncStatus() {
 
   const clean = Boolean(queue) && status.kind === SYNC_UI_STATUSES.ONLINE_FRESH;
   const cached = clean && state.sessionDataSource !== "server";
-  indicator.hidden = clean && !cached;
+  const grant=readOfflineGrant();
+  const routine=quietActiveTableSync(state,{
+    onSessionScreen:document.body.dataset.screen==="session",online:navigator.onLine!==false,
+    scopeUsable:currentScopeUsable(),grantExpiring:grant&&grant.expires-Date.now()<2*3600000,
+  });
+  indicator.hidden = clean && !cached || routine;
   indicator.dataset.syncStatus = cached ? "offline_clean" : queue || localUnavailable ? status.kind : "unknown";
   label.textContent = showConflict ? t("sync.conflictCount", {count: queue.blockedCount})
     : cached ? t("sync.savedData")
@@ -879,6 +894,7 @@ export function renderSessionSyncStatus() {
     detailText = t("sync.unconfirmedTotals");
   detail.hidden = !detailText;
   detail.textContent = detailText;
+  renderTableConnectionPresentation(state);
 }
 
 // Expanded history is a read-only view, separate from the 50-operation projection.
@@ -927,29 +943,40 @@ function pendingUndoEligibility(operation){
   }
   return pendingUndoSafe;
 }
+let receiptExpiryTimer=null;
 function renderLastSessionIntent(){
+  clearTimeout(receiptExpiryTimer);
   const block=document.getElementById("session-last-record"),text=document.getElementById("session-last-record-text"),
     undo=document.getElementById("session-undo-last-btn");
   const mutable=state.session?.status==="active"&&canMutateCurrentSession();
   const {intent,operation}=currentLastIntent();
-  const canUndo=mutable&&pendingUndoEligibility(operation);
+  const remaining=lastIntentReceiptRemaining(intent);
+  const receiptKey=intent?.entries[0]?.requestId||"";
+  // Never remove a visible target while a physical gesture is resolving or
+  // a keyboard user is focused on it. The journal always retains Undo.
+  const held=Boolean(block&&!block.hidden&&block.dataset.intentRequestId===receiptKey&&
+    (document.body.dataset.tableGestureHold==="true"||
+      (block.contains(document.activeElement)&&document.activeElement?.matches(":focus-visible"))));
+  const visible=Boolean(mutable&&intent&&!intent.undone&&(remaining>0||held));
+  const canUndo=visible&&pendingUndoEligibility(operation);
   if(block){
-    block.hidden=!mutable;
-    block.dataset.intentRequestId=intent?.entries[0]?.requestId||"";
-    block.dataset.intentCount=String(intent?.entries.length||0);
+    block.hidden=!visible;
+    block.dataset.intentRequestId=visible?receiptKey:"";
+    block.dataset.intentCount=visible?String(intent.entries.length):"0";
   }
   if(text){
-    if(!intent)text.textContent=t("session.noLastRecord");
-    else if(intent.entries.length===2)text.textContent=t("session.lastRecordPackage",{name:findPlayerName(intent.playerId),count:2,amount:formatNumber(intent.amount)});
-    else text.textContent=`${operationLabel(intent.kind)} · ${findPlayerName(intent.playerId)} · ${formatNumber(intent.amount)}`+
-      (intent.undone?` · ${t("session.lastRecordUndone")}`:!operation?` · ${t("session.lastRecordUnavailable")}`:"");
+    const summary=!visible?"":intent.entries.length===2?
+      t("session.lastRecordPackage",{name:findPlayerName(intent.playerId),count:2,amount:formatNumber(intent.amount)}):
+      `${operationLabel(intent.kind)} · ${findPlayerName(intent.playerId)} · ${formatNumber(intent.amount)}`;
+    if(text.textContent!==summary)text.textContent=summary;
   }
   if(undo){
     undo.hidden=!canUndo;
     undo.disabled=!canUndo;
-    undo.dataset.requestId=intent?.entries.length===1?intent.entries[0].requestId:"";
-    undo.title=operation?`${operationLabel(operation.type)} · ${findPlayerName(operation.player_id)} · ${formatNumber(operation.chips)}`:"";
+    undo.dataset.requestId=canUndo&&intent.entries.length===1?receiptKey:"";
+    undo.title=canUndo&&operation?`${operationLabel(operation.type)} · ${findPlayerName(operation.player_id)} · ${formatNumber(operation.chips)}`:"";
   }
+  if(visible)receiptExpiryTimer=setTimeout(renderLastSessionIntent,remaining>0?remaining+25:250);
 }
 
 export function renderOperations(){
@@ -1639,6 +1666,8 @@ function holdTableGestureGeometry(){
 }
 function tableGestureIdentity(target){
   if(document.body.dataset.screen!=="session"||!state.activeSessionId)return null;
+  const disclosure=target.closest?.("#session-table-info > summary,#session-actions-more > summary,#operations-panel > summary");
+  if(disclosure)return JSON.stringify([accountScope(),state.activeSessionId,window.location.pathname,"disclosure",disclosure.parentElement.id]);
   let button=target.closest?.("button");
   // A tap on an active player's text row opens that same player's sheet.
   if(!button)button=target.closest?.("#players-wrap [data-open-player]")?.querySelector(".session-player-open:not([hidden])");
@@ -1655,7 +1684,7 @@ function tableGestureIdentity(target){
         root.querySelector('[name="player_id"]')?.value,root.querySelector('[name="name"]')?.value]:[];
       action=["dialog",root.dataset.dialogInstance,data.sessionSheetAction||button.id,...fields];
     }
-  }else if(isSessionMutationControl(button))action=[button.id,data.requestId||""];
+   }else if(["admin-delete-session-btn","session-sync-summary-btn","session-connection-close"].includes(button.id)||isSessionMutationControl(button))action=[button.id,data.requestId||""];
   return action?JSON.stringify([accountScope(),state.activeSessionId,window.location.pathname,...action]):null;
 }
 export function initSessionActions() {
@@ -1687,8 +1716,9 @@ export function initSessionActions() {
     const identity=tableGestureIdentity(event.target);
     const matched=tablePointerGate.click(identity);
     const button=event.target.closest?.("button");
-    const clickThrough=performance.now()<sheetPointerBlockUntil&&button&&
-      (button.id==="modal-confirm-btn"||isSessionMutationControl(button));
+    const clickThrough=performance.now()<sheetPointerBlockUntil&&(
+      Boolean(button&&(button.id==="modal-confirm-btn"||button.id==="admin-delete-session-btn"||isSessionMutationControl(button)))||
+      Boolean(event.target.closest?.("#session-table-info > summary,#session-actions-more > summary,#operations-panel > summary")));
     const spatialRepeat=identity!==null&&tableSpatialQuickGuard.isRepeat(tablePhysicalClick(event));
     if(!matched||clickThrough||spatialRepeat){event.preventDefault();event.stopImmediatePropagation();}
     if(!tablePointerGate.hasActive()){
@@ -1704,11 +1734,23 @@ export function initSessionActions() {
   window.addEventListener("blur",resetTableGesture);
   document.addEventListener("visibilitychange",()=>{if(document.hidden)resetTableGesture();});
   const more=document.getElementById("session-actions-more");
-  document.addEventListener("click",event=>{if(more?.open&&!more.contains(event.target))more.open=false;});
+  const closeMore=(focus=false)=>{
+    if(!more?.open)return;
+    more.open=false;
+    if(focus&&!more.hidden)more.querySelector("summary")?.focus({preventScroll:true});
+  };
+  document.addEventListener("click",event=>{if(more?.open&&!more.contains(event.target))closeMore();});
   document.addEventListener("keydown",event=>{
-    if(event.key==="Escape"&&more?.open){more.open=false;more.querySelector("summary")?.focus({preventScroll:true});}
+    if(event.key==="Escape"&&more?.open){event.preventDefault();closeMore(true);}
   });
-  window.addEventListener("poker-screen-change",()=>{if(more)more.open=false;});
+  more?.addEventListener("focusout",event=>{
+    if(more.open&&event.relatedTarget&&!more.contains(event.relatedTarget))closeMore();
+  });
+  window.addEventListener("poker-screen-change",()=>{
+    closeMore();
+    if(document.body.dataset.screen==="session")renderLastSessionIntent();
+    else clearTimeout(receiptExpiryTimer);
+  });
   window.addEventListener("storage",event=>{
     if(event.key?.startsWith("poker-workflow-v1:")&&document.body.dataset.screen==="session"&&state.session){
       renderTableWorkflowControls(state.session.status==="active"&&canMutateCurrentSession());
@@ -1736,6 +1778,12 @@ export function initSessionActions() {
   document.addEventListener("click", async (event) => {
     const button = event.target.closest("button");
     if (!button) return;
+    if(more?.open&&more.contains(button)){
+      closeMore(true);
+      // Block a repeated tap at the former menu location, not a deliberate
+      // confirmation elsewhere in the newly opened sheet.
+      tableSpatialQuickGuard.note(tablePhysicalClick(event));
+    }
 
     if (button.id === "session-sync-status-action" || button.id === "session-conflict-retry") {
       const action = button.dataset.syncAction;

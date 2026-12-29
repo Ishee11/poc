@@ -110,7 +110,7 @@ function runFetch(request) {
 test("installs the versioned minimum shell without optional-asset failure", async () => {
   await runExtendable("install");
 
-  assert.equal(openedCacheName, "poker-session-control-shell-v29-2026-12-29-player-centric-table");
+  assert.equal(openedCacheName, "poker-session-control-shell-v30-2026-12-29-quiet-live-table");
   const html = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
   assert.ok(html.includes(`name="poker-shell-version" content="${openedCacheName.replace("poker-session-control-shell-", "")}"`));
   assert.ok(cachedRequiredAssets.includes("/"));

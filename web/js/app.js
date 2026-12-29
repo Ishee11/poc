@@ -38,6 +38,7 @@ import { currentUserFromResult } from "./network-contract.js";
 import { SESSION_REPLAY_REQUEST_EVENT } from "./session-projection.js";
 import { resolveLocalFirstSessionWrites } from "./rollout.js";
 import { state } from "./state.js";
+import { quietActiveTableSync } from "./sync-status.js";
 import {
   beginTelegramAuthAttempt,
   clearTelegramAuthAttempt,
@@ -98,11 +99,13 @@ import {
   routeToHome,
   setScreen,
   showNotice,
+  renderTableConnectionPresentation,
 } from "./utils.js";
 
 // Aggregate indicator is deliberately independent of the table's own queue.
 const ru = (r,e) => getLanguage()==="en" ? e : r;
 function renderGlobalSync() {
+  try {
   const bar=document.getElementById("global-sync-bar"), label=document.getElementById("global-sync-status");
   const detail=document.getElementById("global-sync-detail"), review=document.getElementById("global-sync-review"), retry=document.getElementById("global-sync-retry");
   if(!bar||!label||!detail||!review||!retry)return;
@@ -134,7 +137,9 @@ function renderGlobalSync() {
   bar.dataset.compact=String(clean);
   // Healthy state occupies no persistent UI. Readiness remains in Profile
   // and is also available directly whenever this warning bar returns.
-  if(clean){bar.hidden=true;return;}
+  if(clean||quietActiveTableSync(state,{
+    onSessionScreen,online:navigator.onLine!==false,scopeUsable:currentScopeUsable(),grantExpiring,
+  })){bar.hidden=true;return;}
   if(state.localStorageLossDetected) label.textContent=ru("Локальная база изменилась. Старые записи могут быть утрачены; ввод приостановлен.","Local database changed. Previous entries may be lost; writes paused.");
   else if(frozen) label.textContent=t("sync.globalStorageFrozen");
   else if(state.localRuntimeStatus!=="available") label.textContent=ru("Офлайн-хранилище не готово","Offline storage not ready");
@@ -166,7 +171,9 @@ function renderGlobalSync() {
   retry.hidden=!(frozen||blocked||pending||offline||anyTableFrozen||!state.outboxQueueKnown||!tableFresh||state.localRuntimeStatus!=="available") ||
     Boolean(currentReview&&!otherTrouble&&!authBlocked&&!offline&&state.outboxQueueKnown&&state.localRuntimeStatus==="available");
   retry.textContent=authBlocked?ru("Войти","Sign in"):t("sync.retry");
+  } finally {renderTableConnectionPresentation(state);}
 }
+
 async function retryGlobalSync() {
   const scope=accountScope();
   if(!currentScopeUsable())return;

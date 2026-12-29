@@ -159,6 +159,8 @@ try {
   await until(device,`(async()=>{const s=${stateExpr};return s.replayIdentityVerified===true})()`,"offline grant initialized");
   await metrics(device,390,844);
   // Explicit configuration is local preference, not a financial operation.
+  await tap(device,"#session-actions-more > summary");
+  await until(device,'document.querySelector("#session-actions-more").open',"table actions expanded");
   await tap(device,"#session-buy-in-default-btn");
   await until(device,'!!document.querySelector("#modal-form input[name=chips]")',"standard setup");
   await enterAmount(device,5000);
@@ -167,7 +169,7 @@ try {
   assert.equal(posts,0);
   await check("390×844: all seven player cards fully visible, unobscured by sticky actions",async()=>{const r=await countRows(device);assert.equal(r.visible,7,JSON.stringify(r));return JSON.stringify(r.rows)});
   await check("390: minimum 44px active controls; no horizontal page overflow",async()=>{await touchTargets(device);await noOverflow(device);});
-  await check("healthy active game hides informational synchronization bars",async()=>{const shown=await evalJS(device,`(()=>{const v=${visibility};return ["#global-sync-bar","#session-sync-status","#session-sync-status-detail"].filter(s=>v(document.querySelector(s)))})()`);assert.deepEqual(shown,[]);});
+  await check("healthy active game hides informational synchronization bars",async()=>{const shown=await evalJS(device,`(()=>{const v=${visibility};return ["#global-sync-bar","#session-sync-status","#session-sync-status-detail","#session-sync-summary-btn"].filter(s=>v(document.querySelector(s)))})()`);assert.deepEqual(shown,[]);});
   await check("active game has no separate calculations CTA",async()=>{const shown=await evalJS(device,`(()=>{const v=${visibility};return v(document.getElementById("session-open-results-btn"))})()`);assert.equal(shown,false);});
   await metrics(device,375,667);
   await check("375×667: six fully visible players",async()=>{const r=await countRows(device);assert.ok(r.visible>=6,JSON.stringify(r));return JSON.stringify(r.rows)});
@@ -273,8 +275,12 @@ try {
   });
   await navigate(device,"/session/"+ids.empty,rows("empty"),"empty active fixture");
   await check("empty game: no phantom rows, add-player enabled, zero remainder genuine",async()=>{
+    await tap(device,"#session-actions-more > summary");
+    await until(device,'document.querySelector("#session-actions-more").open',"empty table actions expanded");
     assert.equal(await evalJS(device,`(()=>{const v=${visibility};const e=document.querySelector('#session-add-player-btn');return v(e)&&!e.disabled&&document.querySelectorAll('#players-wrap .player-row').length===0})()`),true);
     assert.equal(digits(await evalJS(device,"document.getElementById('stat-total-chips').innerText")),"0");await noOverflow(device);
+    await tap(device,"#session-actions-more > summary");
+    await until(device,'!document.querySelector("#session-actions-more").open',"empty actions collapsed");
   });
   await navigate(device,"/session/"+ids.stress,rows("stress"),"long-name large-sum game");
   await check("stress: very long name and 864197523 chips do not overlap action targets",async()=>{
@@ -290,7 +296,13 @@ try {
     await evalJS(device,`document.getElementById('operations-panel').open=true`);
     await cdp("Network.emulateNetworkConditions",{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0},device);
     await until(device,"navigator.onLine===false","actually offline");
-    await until(device,`(()=>{const v=${visibility};return v(document.querySelector('#global-sync-bar'))||v(document.querySelector('#session-sync-status'))||v(document.querySelector('#session-sync-status-detail'))})()`,"actionable offline warning remains visible");
+    await until(device,`(()=>{const v=${visibility};return v(document.querySelector('#session-sync-summary-btn'))})()`,"actionable offline warning remains visible");
+    await tap(device,"#session-sync-summary-btn");
+    await until(device,'document.querySelector("#session-connection-dialog").open',"offline details reachable");
+    assert.equal(await evalJS(device,`(()=>{const v=${visibility};return v(document.querySelector("#global-sync-bar"))})()`),true);
+    await tap(device,"#session-connection-close");
+    await until(device,'!document.querySelector("#session-connection-dialog").open',"offline details closed");
+    await delay(350);
     await openPlayer(device);
     await tap(device,'[data-session-sheet-action="other"]');
     await until(device,'!!document.querySelector("#modal-form input[name=chips]")',"offline custom buy-in preview");
@@ -302,7 +314,10 @@ try {
     await tap(device,"#modal-confirm-btn");
     await until(device,`(async()=>{const s=${stateExpr};return s.sessionPendingCount===1&&s.session?.totalChips===40000&&document.getElementById('modal-root').hidden})()`,"one durable local command");
     assert.ok(await evalJS(device,"window.__submitEvidence.length>0"),"confirmed action should expose submission state");
+    await tap(device,"#session-sync-summary-btn");
+    await until(device,'document.querySelector("#session-connection-dialog").open',"pending detailed state reachable");
     const evidence=await evalJS(device,`(()=>{const v=${visibility};const p=document.getElementById('operations-panel');return{open:p.open,pending:v(document.querySelector('#global-sync-bar'))&&document.getElementById('global-sync-bar').innerText,indicator:document.querySelector('#session-sync-status').dataset.syncStatus,row:!!p.querySelector('.operation-pending,.operation-sync-label')}})()`);
+    await tap(device,"#session-connection-close");
     assert.equal(evidence.open,true);assert.match(evidence.pending,/1/);assert.match(evidence.indicator,/offline_pending/);assert.ok(evidence.row);assert.equal(posts,before);
   });
   await check("all scenarios synthetic only, no server writes or uncaught exceptions",()=>{assert.equal(posts,0);assert.ok(reads>0);assert.deepEqual(exceptions,[]);});

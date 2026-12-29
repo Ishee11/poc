@@ -9,7 +9,7 @@
         <meta name="theme-color" content="#0b1117" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="poker-local-first-session-writes" content="true" />
-        <meta name="poker-shell-version" content="v29-2026-12-29-player-centric-table" />
+        <meta name="poker-shell-version" content="v30-2026-12-29-quiet-live-table" />
         <meta
             name="apple-mobile-web-app-status-bar-style"
             content="black-translucent"
@@ -1365,17 +1365,23 @@
                             <span data-i18n="session.players">Players</span>
                             <small id="active-roster-count"></small>
                         </div>
-                        <button type="button" class="secondary session-buy-in-default-btn"
-                            id="session-buy-in-default-btn" hidden>Set buy-in amount</button>
-                        <div class="actions" id="session-player-actions">
-                            <button type="button" id="session-add-player-btn" class="session-add-player-btn"
-                                data-i18n-aria-label="session.addPlayerShort">
-                                <span class="session-add-symbol" aria-hidden="true">+</span>
-                                <span data-i18n="session.addToTableShort">Add</span>
-                            </button>
-                        </div>
+                        <button type="button" class="secondary session-sync-summary-btn"
+                            id="session-sync-summary-btn" aria-haspopup="dialog" aria-controls="session-connection-dialog" hidden></button>
+                        <span id="session-connection-announcement" role="status" aria-live="polite" aria-atomic="true" class="visually-hidden"></span>
                         <details id="session-actions-more" class="session-actions-more" hidden>
                             <summary data-i18n-aria-label="session.moreActions" aria-label="More actions">···</summary>
+                            <div class="session-actions-popup">
+                                <div id="session-player-actions" hidden>
+                                    <button type="button" id="session-add-player-btn" class="secondary"
+                                        data-i18n="session.addPlayerShort">Add player</button>
+                                </div>
+                                <button type="button" class="secondary session-buy-in-default-btn"
+                                    id="session-buy-in-default-btn" hidden>Set buy-in amount</button>
+                                <div id="session-delete-admin-panel" class="session-menu-destructive" hidden>
+                                    <button type="button" class="danger" id="admin-delete-session-btn"
+                                        data-i18n="admin.deleteSession">Delete Session</button>
+                                </div>
+                            </div>
                         </details>
                     </div>
 
@@ -1392,8 +1398,7 @@
                     </details>
                     <section id="session-last-record" class="session-last-record" hidden>
                         <div class="session-last-record-copy">
-                            <h3 data-i18n="session.lastRecord">Latest entry</h3>
-                            <p id="session-last-record-text" role="status" aria-live="polite">No entries yet</p>
+                            <p id="session-last-record-text" role="status" aria-live="polite"></p>
                         </div>
                         <button type="button" id="session-undo-last-btn" class="secondary session-undo-last-btn" hidden
                             data-i18n="session.undoRecord">Undo</button>
@@ -1463,20 +1468,7 @@
                         <div id="operations-wrap"></div>
                     </details>
 
-                    <div
-                        class="panel admin-actions"
-                        id="session-delete-admin-panel"
-                        hidden
-                    >
-                        <button
-                            type="button"
-                            class="danger"
-                            id="admin-delete-session-btn"
-                            data-i18n="admin.deleteSession"
-                        >
-                            Delete Session
-                        </button>
-                    </div>
+
                 </section>
 
                 <section class="screen" id="screen-results">
@@ -1702,6 +1694,15 @@
 
         </div>
 
+        <dialog id="session-connection-dialog" aria-labelledby="session-connection-title">
+            <div class="session-connection-header">
+                <h2 id="session-connection-title" data-i18n="sync.tableConnectionTitle">Connection and saving</h2>
+                <form method="dialog"><button type="submit" class="secondary"
+                    id="session-connection-close" data-i18n="common.close">Close</button></form>
+            </div>
+            <div id="session-connection-content"></div>
+            <p id="session-connection-restored" role="status" hidden data-i18n="sync.tableConnectionRestored">Connection restored.</p>
+        </dialog>
         <div id="modal-root" class="modal-root" hidden></div>
 
         <script

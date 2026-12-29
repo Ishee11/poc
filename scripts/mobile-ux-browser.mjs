@@ -113,7 +113,8 @@ try {
   await until(device,'(async()=>{const s=(await import("/static/js/state.js")).state;return s.sessionDataSource==="server"&&s.localRuntimeStatus==="available"&&s.outboxQueueKnown===true&&document.querySelector("#global-sync-bar")?.hidden===true;})()', "healthy session without informational sync bar");
   const enterAmount=value=>evalJS(device,`(()=>{const e=document.querySelector('#modal-form input[name=chips]');e.value=${JSON.stringify(String(value))};e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   const openPlayer=async()=>{await tap(device,"[data-session-open-player]");await until(device,'!!document.querySelector(".session-player-sheet")',"player sheet");};
-  await tap(device,"#session-buy-in-default-btn");
+  const openTableMenu=async()=>{if(!await evalJS(device,'document.querySelector("#session-actions-more").open'))await tap(device,"#session-actions-more > summary");await until(device,'document.querySelector("#session-actions-more").open',"table actions expanded");};
+  await openTableMenu();await tap(device,"#session-buy-in-default-btn");
   await until(device,'!!document.querySelector("#modal-form input[name=chips]")',"explicit default");
   await enterAmount(5000);
   await tap(device,"#modal-confirm-btn");
@@ -123,7 +124,20 @@ try {
   const count=await completeRows();
   assert.equal(count,7,`only ${count} complete player cards at 390×844`);
   assert.equal(await evalJS(device,'getComputedStyle(document.getElementById("session-open-results-btn")).display==="none"'),true,"standalone calculations button should be hidden during active play");
-  assert.equal(await evalJS(device,'[...document.querySelectorAll("#session-add-player-btn, #session-buy-in-default-btn")].every(e=>{const r=e.getBoundingClientRect();return Math.min(r.width,r.height)>=44})'),true);
+  await openTableMenu();
+  // Hover translates a menu button by up to 1px over 180ms; Chromium may
+  // report 43.9999px during that fractional transform. As in the design
+  // system test, settle the finite animation, never weaken the 44px target.
+  const menuTargets=await evalJS(device,`(async()=>{
+    await document.fonts.ready;const nodes=[...document.querySelectorAll("#session-actions-more > summary, #session-add-player-btn, #session-buy-in-default-btn")];
+    const frame=()=>new Promise(requestAnimationFrame);await frame();await frame();
+    const finite=nodes.flatMap(e=>e.getAnimations()).filter(a=>a.effect&&Number.isFinite(a.effect.getTiming().iterations));
+    await Promise.allSettled(finite.map(a=>a.finished));await frame();await frame();
+    return nodes.map(e=>{const r=e.getBoundingClientRect();return {id:e.id||e.tagName,w:r.width,h:r.height}});
+  })()`);
+  assert.ok(menuTargets.length===3&&menuTargets.every(({w,h})=>Math.min(w,h)>=44),"Actual menu touch target sizes: "+JSON.stringify(menuTargets));
+  await tap(device,"#session-actions-more > summary");
+  await until(device,'!document.querySelector("#session-actions-more").open',"table actions closed");
   // The last-record banner refers only to the user's new writes. Historical
   // entries remain individually reversible through the expanded operation log.
   await tap(device,"#operations-panel summary");
@@ -157,7 +171,7 @@ try {
   // This is a new deliberate gesture, not a second touch falling through
   // from the recently dismissed player-action sheet.
   await delay(350);
-  await tap(device,"#session-add-player-btn");
+  await openTableMenu();await tap(device,"#session-add-player-btn");
   await until(device,'!!document.querySelector("#modal-form select")', "add player dialog");
   await evalJS(device,'(()=>{const e=document.querySelector("#modal-form select");e.value="__new__";e.dispatchEvent(new Event("change",{bubbles:true}));})()');
   // Simulated available screen after the keyboard appears: footer must be
@@ -196,7 +210,11 @@ try {
   await until(device,'document.body.dataset.screen==="session" && location.pathname==="/session/'+id+'"', "return offline to original game");
   assert.equal(await evalJS(device,'[...document.querySelectorAll("[data-session-action-mode]")].some(e=>!e.closest("[hidden]")&&e.getClientRects().length)'),false);
   assert.match(await evalJS(device,'document.querySelector("[data-session-quick-buy-player]").textContent'),/5[\s\u00a0]000/);
-  await until(device,'document.querySelector("#global-sync-bar").dataset.compact!=="true" && !document.querySelector("#global-sync-bar").hidden',"offline warning visible");
+  await until(device,'!document.querySelector("#session-sync-summary-btn").hidden',"compact offline warning visible");
+  await tap(device,"#session-sync-summary-btn");
+  await until(device,'document.querySelector("#session-connection-dialog").open && !document.querySelector("#global-sync-bar").hidden',"offline details reachable");
+  await tap(device,"#session-connection-close");
+  await until(device,'!document.querySelector("#session-connection-dialog").open',"offline details closed");
   await cdp("Network.emulateNetworkConditions",{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1},device);
   await tap(device,"#header-account-btn");
   await until(device,'document.body.dataset.screen==="account" && !document.getElementById("account-footer-actions").hidden',"profile readiness");

@@ -3835,7 +3835,6 @@ body[data-screen="blinds"][data-blinds-mode="presentation"] #incompatible-server
     background: var(--bg);
     border-radius: 8px;
 }
-.session-quick-actions:has(.session-action-switch[hidden]):has(#session-player-actions[hidden]):has(#session-undo-last-btn[hidden]) { display: none; }
 .session-quick-actions .session-action-switch { grid-column: 1 / -1; padding: 2px; margin: 0; }
 .session-quick-actions #session-player-actions { padding: 0; margin: 0; }
 .session-quick-actions #session-player-actions:has(+ #session-undo-last-btn[hidden]) { grid-column: 1 / -1; }
@@ -3999,7 +3998,7 @@ body[data-screen="blinds"][data-blinds-mode="presentation"] #incompatible-server
 #screen-session[data-final-view="true"] #finished-roster-details { order: 2; }
 #screen-session[data-final-view="true"] #session-open-results-btn { order: 3; min-height: 44px; padding: 5px 10px; }
 #screen-session[data-final-view="true"] #operations-panel { order: 4; }
-#screen-session[data-final-view="true"] #session-delete-admin-panel { order: 5; }
+#screen-session[data-final-view="true"] .session-quick-actions { order:5; }
 #finished-roster-summary { min-height: 44px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; font-weight: 600; }
 #finished-roster-summary::after { content: "›"; color: var(--muted); font-size: 1.3rem; transform: none; }
 #finished-roster-details[open] > #finished-roster-summary::after { transform: rotate(90deg); }
@@ -4309,28 +4308,52 @@ body:has(#global-sync-bar[data-compact="true"]) #screen-session #session-sync-st
 #account-offline-preflight-btn {min-height:44px;}
 
 .session-active-roster-heading, .session-roster-columns { display: none; }
-.session-actions-more { min-width: 44px; position: relative; }
-.session-actions-more summary {
-    display: flex; justify-content: center; align-items: center; list-style: none;
-    cursor:pointer; padding: 0 10px; height: 44px; min-width: 44px;
-    border-radius: 8px; border: 1px solid var(--line); background: var(--surface-soft);
-    color: var(--text); font-size: 1.4rem; font-weight: 700;
+/* One disclosure replaces all permanent table-level action buttons. Native
+   details/summary supplies the expanded state, Tab, Enter and Space. */
+.session-actions-more {
+    min-width:44px; position:relative; justify-self:end; grid-column:2;
 }
-.session-actions-more summary::-webkit-details-marker, .session-actions-more summary::after { display:none; }
-.session-actions-more[open] summary { margin:0; }
+.session-actions-more > summary {
+    display:flex; justify-content:center; align-items:center; list-style:none;
+    cursor:pointer; padding:0 10px; height:44px; min-width:44px;
+    border-radius:8px; border:1px solid var(--line); background:transparent;
+    color:var(--text); font-size:1.35rem; font-weight:700; margin:0;
+}
+.session-actions-more > summary::-webkit-details-marker,
+.session-actions-more > summary::after {display:none;}
+.session-actions-more[open] > summary {background:var(--surface-soft); margin:0;}
+.session-actions-more > summary:focus-visible {
+    outline:2px solid #e6f4eb; outline-offset:2px;
+}
 .session-actions-more .session-actions-popup {
-    position:absolute; z-index: 20; right: 0; top: calc(100% + 4px);
-    padding: 5px; background: var(--surface-strong); border: 1px solid var(--line);
-    border-radius: 8px; box-shadow: var(--shadow);
+    position:absolute; z-index:20; right:0; top:calc(100% + 4px);
+    width:min(268px,calc(100vw - 32px)); padding:5px;
+    display:grid; gap:2px; background:#0b100d; border:1px solid #43574b;
+    border-radius:10px; box-shadow:var(--shadow);
 }
-.session-actions-more .session-actions-popup button { white-space:nowrap; min-height:44px; width: max-content; }
-.session-actions-more:not([open]) .session-actions-popup { display:none; }
+.session-actions-more .session-actions-popup button {
+    display:block; min-height:44px; min-width:44px; width:100%;
+    padding:8px 10px; margin:0; text-align:left; font-size:.9rem;
+    color:var(--text); background:transparent; border-color:transparent;
+    box-shadow:none; white-space:normal; overflow-wrap:anywhere; font-weight:600;
+}
+.session-actions-more .session-actions-popup button:focus-visible {
+    outline:2px solid #e6f4eb; outline-offset:-2px;
+}
+.session-actions-more .session-actions-popup button:hover,
+.session-actions-more .session-actions-popup button:active {background:var(--surface-soft);}
+.session-actions-more .session-actions-popup .session-menu-destructive {
+    border-top:1px solid var(--line); padding-top:3px; margin-top:3px;
+}
+.session-actions-more .session-actions-popup .session-menu-destructive button {color:#ffb1a5;}
+.session-actions-more:not([open]) .session-actions-popup {display:none;}
+#screen-session .session-quick-actions:has(#session-actions-more[open]) {z-index:30;}
+#screen-session .session-quick-actions:has(#session-actions-more[hidden]) {display:none!important;}
 
 #screen-session[data-session-status="active"] #session-open-results-btn { display:none !important; }
 /* Player-centric active table. The legacy action-mode DOM is intentionally
    not exposed; all money controls have explicitly named player targets. */
-#screen-session .session-action-switch,
-#screen-session .session-actions-more { display:none !important; }
+#screen-session .session-action-switch {display:none!important;}
 #screen-session .session-table-info { grid-column:1 / -1; min-width:0; }
 #screen-session .session-table-info > summary {
     display:none; cursor:pointer; padding:6px 0; min-height:44px;
@@ -4406,34 +4429,17 @@ body:has(#global-sync-bar[data-compact="true"]) #screen-session #session-sync-st
     min-height:44px; padding:4px; border:1px solid var(--line);
 }
 
-/* Retain a single, stable roster with one large, explicit action per player.
-   The roster heading and optional default amount are reachable without
-   scrolling up to the metadata. */
+/* Stable player list. Only a heading and one task-level disclosure sit
+   above it; the quick amount is already shown on every player's button. */
 #screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-quick-actions {
-    display:grid; grid-template-columns:minmax(0,.64fr) minmax(0,1.36fr) auto;
+    display:grid; grid-template-columns:minmax(0,1fr) auto;
     align-items:center; gap:4px; padding:0 2px; border-radius:0;
 }
-#screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-quick-actions:has(#session-player-actions[hidden]):has(#session-buy-in-default-btn[hidden]) {display:none;}
 #screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-active-roster-heading {
     display:flex; align-items:baseline; gap:4px; min-width:0;
     font-weight:700; font-size:.88rem; flex-wrap:wrap;
 }
 #screen-session .session-active-roster-heading small {font-size:.77rem; color:var(--muted); font-weight:400;}
-#screen-session .session-buy-in-default-btn {
-    width:100%; min-width:44px; min-height:44px; padding:4px 6px;
-    font-size:.8rem; color:var(--text); white-space:normal; overflow-wrap:anywhere;
-    font-variant-numeric:tabular-nums; line-height:1.2;
-}
-#screen-session[data-session-status="active"]:not([data-conflict="true"]) #session-player-actions {
-    grid-column:auto; min-width:0; padding:0; margin:0;
-}
-#screen-session .session-add-player-btn {
-    min-height:44px; min-width:44px; padding:6px 7px;
-    font-size:.86rem; font-weight:650; color:#b3f3d0;
-    background:transparent; border-color:transparent; border-radius:8px; gap:3px;
-    white-space:normal; overflow-wrap:anywhere;
-}
-#screen-session .session-add-symbol {font-size:1.12rem; font-weight:700; line-height:1;}
 #screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-players-panel {
     border:0; box-shadow:none; padding:0 8px; background:transparent;
 }
@@ -4476,14 +4482,10 @@ body:has(#global-sync-bar[data-compact="true"]) #screen-session #session-sync-st
 /* Last entry is named so an undo always has an inspectable target. */
 #session-last-record {
     display:flex; align-items:center; justify-content:space-between; gap:8px;
-    padding:6px 8px; border-top:1px solid var(--line);
+    padding:2px 6px; border:0;
     min-width:0; background:var(--bg); border-radius:0;
 }
 #session-last-record .session-last-record-copy {min-width:0; flex:1 1 auto;}
-#session-last-record h3 {
-    margin:0 0 3px; color:var(--muted); text-transform:none;
-    letter-spacing:0; font-size:.8rem; font-weight:600; line-height:1.2;
-}
 #session-last-record-text {
     margin:0; color:var(--text); font-size:.9rem; line-height:1.3;
     overflow-wrap:anywhere; font-variant-numeric:tabular-nums;
@@ -4556,12 +4558,6 @@ body:has(#global-sync-bar[data-compact="true"]) #screen-session #session-sync-st
     #modal-root:has(.session-player-sheet) {align-items:end; padding:6px 8px max(6px,env(safe-area-inset-bottom,0px));}
     #modal-root .session-player-sheet {width:100%; border-radius:16px 16px 8px 8px; padding:14px;}
 }
-@media(max-width:340px) {
-    #screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-quick-actions {
-        grid-template-columns:minmax(0,1fr) auto; gap:2px;
-    }
-    #screen-session .session-buy-in-default-btn { grid-column:1 / -1; grid-row:2; }
-}
 @media(min-width:1080px) {
     body[data-screen="session"]:has(#screen-session[data-session-status="active"]:not([data-conflict="true"])) .app {width:min(1232px,calc(100vw - 16px));}
     #screen-session[data-session-status="active"]:not([data-conflict="true"]) {
@@ -4585,10 +4581,7 @@ body:has(#global-sync-bar[data-compact="true"]) #screen-session #session-sync-st
     #screen-session[data-session-status="active"]:not([data-conflict="true"]) #operations-wrap .inline-stats {font-size:.76rem;gap:4px;}
     #screen-session[data-session-status="active"]:not([data-conflict="true"]) #operations-wrap button {font-size:.78rem;padding:6px 9px;}
     #screen-session[data-session-status="active"]:not([data-conflict="true"]) #operations-panel > p {font-size:.78rem;line-height:1.32;margin:4px 0;}
-    #screen-session[data-session-status="active"]:not([data-conflict="true"]) #session-delete-admin-panel {grid-column:1;grid-row:5;}
 }
-/* Hide the empty action strip on completed or read-only tables. */
-#screen-session .session-quick-actions:has(#session-player-actions[hidden]):has(#session-buy-in-default-btn[hidden]) {display:none!important;}
 #screen-session #players-wrap .session-player-open {
     display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-start;
     gap:4px;
@@ -4629,8 +4622,8 @@ body:has(#global-sync-bar[data-compact="true"]) #screen-session #session-sync-st
         bottom:max(5px, env(safe-area-inset-bottom, 0px));
         z-index:13;
         background:#0b100d;
-        border:1px solid #485c51; border-radius:9px;
-        padding:6px 8px;
+        border:1px solid #3c5044; border-radius:8px;
+        padding:2px 6px;
     }
     #session-last-record .session-last-record-copy {
         max-height:min(86px,22dvh);
@@ -4641,6 +4634,7 @@ body:has(#global-sync-bar[data-compact="true"]) #screen-session #session-sync-st
     }
     /* Global notices remain readable but must not cover the active Undo.
        Existing pointer-events:none keeps them from intercepting touches. */
+    body[data-screen="session"]:has(#modal-root:not([hidden])) #page-notice,
     body[data-screen="session"]:has(#screen-session[data-session-status="active"]:not([data-conflict="true"]) #session-last-record:not([hidden])) #page-notice {
         top:calc(max(8px, env(safe-area-inset-top, 0px)) + 48px);
         bottom:auto;
@@ -4664,4 +4658,89 @@ body[data-table-gesture-hold="true"] #session-sync-status-detail[data-table-gest
 }
 body[data-table-gesture-hold="true"]:has(#global-sync-bar[data-compact="true"]) #screen-session #session-sync-status[data-table-gesture-element="true"][data-sync-status="online_fresh"]:not(:has(button:not([hidden]))) {
     display:flex!important;visibility:hidden;pointer-events:none;
+}
+
+/* Table connection warnings occupy the existing sticky roster heading,
+   never a new layout row. The same detailed recovery controls live in an
+   explicitly opened dialog while the table remains writable. */
+#screen-session[data-connection-compact="true"] .session-quick-actions {
+    grid-template-columns:minmax(0,1fr) minmax(0,auto) 44px;
+    min-height:44px;
+    top:env(safe-area-inset-top,0px);
+}
+#screen-session[data-connection-compact="true"] .session-actions-more {grid-column:3;}
+#screen-session[data-connection-compact="true"] .session-sync-summary-btn {
+    grid-column:2; grid-row:1; min-height:44px; height:44px; min-width:44px;
+    max-width:min(162px,48vw); padding:3px 7px; color:#ffdfaa;
+    background:transparent; border:1px solid #6c5735; border-radius:8px;
+    font-size:.78rem; line-height:1.15; font-weight:650; white-space:normal;
+    overflow-wrap:anywhere; text-align:center; box-shadow:none;
+}
+#screen-session[data-connection-compact="true"] .session-sync-summary-btn[data-connection-severity="retry"] {
+    color:#ffb1a5; border-color:#82544b;
+}
+#screen-session .session-sync-summary-btn:focus-visible {outline:2px solid #e6f4eb;outline-offset:2px;}
+#screen-session[data-connection-compact="true"] #players-wrap .player-row {
+    scroll-margin-block:54px 108px;
+}
+#screen-session[data-session-status="active"] #players-wrap .player-row:hover {
+    transform:none;
+}
+/* "Saving"/"Saved" or larger explicit nominals must not resize the left
+   name target. Both labels and full accessible names remain intact. */
+#screen-session[data-session-status="active"] #players-wrap .session-player-primary {
+    flex:0 0 clamp(104px,30vw,126px); width:clamp(104px,30vw,126px);
+    min-width:104px; max-width:45%; height:48px; min-height:48px;
+    font-size:.94rem; line-height:1.12; padding:4px 6px;
+}
+#session-connection-dialog {
+    width:min(440px,calc(100% - 16px)); max-width:100%;
+    max-height:calc(100dvh - max(16px,calc(env(safe-area-inset-top,0px) + env(safe-area-inset-bottom,0px))));
+    color:var(--text); background:#101a15; border:1px solid #485c51;
+    border-radius:14px; padding:14px; box-shadow:var(--shadow);
+    flex-direction:column; gap:10px; overflow:hidden;
+}
+#session-connection-dialog[open] {display:flex;}
+#session-connection-dialog::backdrop {background:rgba(0,3,2,.75);}
+#session-connection-dialog .session-connection-header {
+    display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; gap:8px;
+}
+#session-connection-dialog .session-connection-header h2 {
+    margin:0; color:var(--text); font-family:inherit;font-weight:650;font-size:1.08rem;line-height:1.2;
+    min-width:0; overflow-wrap:anywhere;
+}
+#session-connection-dialog .session-connection-header form {margin:0;}
+#session-connection-dialog button {min-width:44px;min-height:44px;white-space:normal;overflow-wrap:anywhere;}
+#session-connection-content {
+    display:grid; gap:8px; overflow-y:auto; overscroll-behavior:contain;
+    min-height:0; min-width:0;
+}
+#session-connection-content #global-sync-bar {position:static;z-index:auto;margin:0;}
+#session-connection-content #session-sync-status,
+#session-connection-content #session-sync-status-detail,
+#session-connection-content #workspace-game-time-note {margin:0;overflow-wrap:anywhere;}
+#session-connection-content .session-status-row:not(:has(.session-status[data-pending="true"],button:not([hidden]))) {display:none;}
+#session-connection-restored {margin:0;color:#b9f4d0;}
+@media(max-width:720px) {
+    #session-connection-dialog {margin:auto auto max(8px,env(safe-area-inset-bottom,0px));}
+}
+/* The temporary receipt must not change the maximum scroll offset just
+   before a touch at the bottom of a long mobile roster. Reserve an equal
+   amount of footer breathing room when the receipt is absent, rather than
+   retaining a visible empty panel. Keep its long text scrollable. */
+#screen-session[data-connection-compact="true"] #session-last-record {
+    height:50px; min-height:50px;
+}
+#screen-session[data-connection-compact="true"] #session-last-record .session-last-record-copy {
+    max-height:44px; overflow-y:auto; overscroll-behavior:contain;
+}
+@media(max-width:720px) {
+    #screen-session[data-connection-compact="true"]:has(#session-last-record[hidden]) {
+        padding-bottom:calc(max(8px,env(safe-area-inset-bottom,0px)) + 50px);
+    }
+}
+@media(min-width:721px) and (max-width:1079px) {
+    #screen-session[data-connection-compact="true"]:has(#session-last-record[hidden]) {
+        padding-bottom:58px;
+    }
 }

@@ -500,18 +500,20 @@ function updateSessionPlayerRow(view, player, mutable, nominal, settlement, pend
   const rankMarkup = renderPlayerRankBadge(player.rank);
   if (view.rankMarkup !== rankMarkup) {
     view.rank.innerHTML = rankMarkup;
-    view.rank.hidden = !rankMarkup;
     view.rankMarkup = rankMarkup;
   }
-  updateText(view.buyInLabel, `${t("common.buyIn")}:`);
+  view.rank.hidden = mutable || !rankMarkup;
+  updateText(view.buyInLabel, `${t(mutable?"session.totalBuyIn":"common.buyIn")}:`);
   updateText(view.paidLabel, `${t("common.cashOut")}:`);
   updateText(view.buyIn, formatNumber(player.buy_in));
   updateText(view.paid, formatNumber(player.cash_out));
+  view.paid.closest(".session-roster-amount").hidden=mutable&&Number(player.cash_out)===0;
   view.profit.hidden = !Number.isSafeInteger(profit);
   updateText(view.profit, Number.isSafeInteger(profit)?`${t("common.profit")}: ${formatMinorMoney(profit, state.session?.currency)}`:"");
   view.profit.className = profitTone(profit);
   view.pending.hidden=!pendingCount;
   updateText(view.pending,pendingCount?t("sync.playerPending",{count:pendingCount}):"");
+  view.status.hidden=mutable&&Boolean(player.in_game);
   updateText(view.status, t(player.in_game ? "common.inGame" : "common.settled"));
   view.status.className = `player-status ${player.in_game ? "in-game" : "settled"}`;
   view.primary.hidden=!mutable;
@@ -550,7 +552,8 @@ export function renderPlayers() {
   const players=list.order.map(id=>byId.get(id));
   const currentQueue=state.outboxQueueKnown?(state.outboxSessionStatuses.find(row=>row.sessionId===state.activeSessionId)||{pendingCount:0,blockedCount:0}):null;
   const settlement=gameSettlement({session:state.session,players,queue:currentQueue,fresh:state.sessionDataSource==="server"&&state.sessionRefreshStatus==="fresh"});
-  const playerPending=new Map();for(const op of state.operations)if(op.sync_status==="pending")playerPending.set(op.player_id,(playerPending.get(op.player_id)||0)+1);
+  const playerPending=new Map();
+  if(!mutable)for(const op of state.operations)if(op.sync_status==="pending")playerPending.set(op.player_id,(playerPending.get(op.player_id)||0)+1);
   const desiredIds = players.map(playerId);
   const desiredSet = new Set(desiredIds);
   const currentIds = Array.from(wrap.children, (row) => row.dataset.openPlayer).filter(Boolean);

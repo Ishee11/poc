@@ -152,6 +152,76 @@ function observeGlobalSyncHeight() {
   globalSyncObserver.observe(element);
 }
 
+let tableConnectionInitialized=false,tableConnectionKey="";
+export function renderTableConnectionPresentation(state) {
+  const app=document.querySelector(".app"),layout=document.querySelector(".layout"),
+    screen=document.getElementById("screen-session"),summary=screen?.querySelector(".session-summary-panel"),
+    toolbar=summary?.querySelector(".session-toolbar"),anchor=document.getElementById("session-conflict-local-label"),
+    global=document.getElementById("global-sync-bar"),indicator=document.getElementById("session-sync-status"),
+    detail=document.getElementById("session-sync-status-detail"),timeNote=document.getElementById("workspace-game-time-note"),
+    statusRow=document.getElementById("workspace-status")?.closest(".session-status-row"),
+    trigger=document.getElementById("session-sync-summary-btn"),dialog=document.getElementById("session-connection-dialog"),
+    content=document.getElementById("session-connection-content"),restored=document.getElementById("session-connection-restored"),
+    announcement=document.getElementById("session-connection-announcement");
+  if(![app,layout,screen,summary,toolbar,anchor,global,indicator,detail,timeNote,statusRow,trigger,dialog,content,restored,announcement].every(Boolean))return;
+  const key=JSON.stringify([state.authUser?.id||"",state.activeSessionId||""]);
+  if(tableConnectionKey!==key){tableConnectionKey=key;if(dialog.open)dialog.close();}
+  if(!tableConnectionInitialized){
+    tableConnectionInitialized=true;
+    trigger.addEventListener("click",()=>{
+      if(trigger.hidden||dialog.open)return;
+      dialog.showModal();
+      document.getElementById("session-connection-close")?.focus({preventScroll:true});
+    });
+    document.getElementById("session-connection-close")?.addEventListener("click",event=>{
+      if(event.isTrusted&&event.detail!==0)window.dispatchEvent(new CustomEvent("poker-dialog-closed",{detail:{pointer:true}}));
+    });
+    dialog.addEventListener("close",()=>{
+      if(document.body.dataset.screen!=="session")return;
+      const target=!trigger.hidden?trigger:document.querySelector("#session-actions-more:not([hidden]) > summary");
+      target?.focus({preventScroll:true});
+    });
+  }
+  const compact=document.body.dataset.screen==="session"&&screen.dataset.sessionMutable==="true"&&
+    state.session?.id===state.activeSessionId&&state.session?.status==="active"&&screen.dataset.conflict!=="true";
+  screen.dataset.connectionCompact=String(compact);
+  if(compact){
+    // Full warning/control nodes are kept in a native modal, never in the
+    // normal layout of a mutable roster. Moving only on presentation
+    // transitions preserves focus, button listeners, queue data and routes.
+    for(const node of [global,indicator,detail,timeNote,statusRow])if(node.parentElement!==content)content.append(node);
+    const warning=!global.hidden||!indicator.hidden||!detail.hidden||!timeNote.hidden||statusRow.querySelector(".session-status")?.dataset.pending==="true";
+    const rows=state.outboxSessionStatuses||[];
+    const pending=rows.reduce((sum,row)=>sum+(Number(row.pendingCount)||0),0)||Number(state.sessionPendingCount)||0;
+    const retry=(!indicator.hidden&&indicator.dataset.syncStatus==="retry_wait")||rows.some(row=>row.nextAttemptAt||row.frozen||row.blockedCount);
+    const auth=(!indicator.hidden&&indicator.dataset.syncStatus==="authorization_blocked")||rows.some(row=>row.frozen&&row.errorKind==="authorization");
+    const storage=state.localRuntimeStatus!=="available"||state.localStorageLossDetected;
+    const offline=navigator.onLine===false||state.apiReachable===false||!indicator.hidden&&["offline_pending","offline_clean"].includes(indicator.dataset.syncStatus);
+    const label=auth?t("sync.tableConnectionAuth"):storage?t("sync.tableConnectionStorage"):
+      !state.outboxQueueKnown?t("sync.tableConnectionUnknown"):offline?
+      (pending?t("sync.tableConnectionOfflinePending",{count:pending}):t("sync.tableConnectionOffline")):
+      retry?t("sync.tableConnectionRetry"):pending?t("sync.tableConnectionPending",{count:pending}):t("sync.tableConnectionReview");
+    if(!warning&&document.activeElement===trigger)document.querySelector("#session-actions-more:not([hidden]) > summary")?.focus({preventScroll:true});
+    trigger.hidden=!warning;
+    if(trigger.textContent!==label)trigger.textContent=label;
+    trigger.setAttribute("aria-label",t("sync.tableConnectionDetails",{status:label}));
+    trigger.dataset.connectionSeverity=retry||auth||storage?"retry":offline?"offline":"warning";
+    const announcementText=warning?label:"";
+    if(announcement.textContent!==announcementText)announcement.textContent=announcementText;
+    restored.hidden=warning;
+  }else{
+    if(document.activeElement===trigger)document.getElementById("session-back-home-btn")?.focus({preventScroll:true});
+    trigger.hidden=true;restored.hidden=true;
+    if(announcement.textContent)announcement.textContent="";
+    if(dialog.open)dialog.close();
+    if(global.parentElement!==app)app.insertBefore(global,layout);
+    if(indicator.parentElement!==summary)summary.insertBefore(indicator,anchor);
+    if(detail.parentElement!==summary)summary.insertBefore(detail,anchor);
+    if(timeNote.parentElement!==toolbar)toolbar.append(timeNote);
+    if(statusRow.parentElement!==toolbar)toolbar.append(statusRow);
+  }
+}
+
 export function setScreen(name) {
   observeGlobalSyncHeight();
   showNotice("");

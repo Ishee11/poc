@@ -127,6 +127,8 @@ try {
     assert.match(await evalJS(device,'document.querySelector("#stat-chip-rate").textContent'),/1\s*₽\s*=\s*1 фишка/);
     const pluralRates=await evalJS(device,`import('/static/js/utils.js').then(m=>[2,5,21,111].map(n=>m.formatChipRate(n,"RUB")))`);
     assert.deepEqual(pluralRates,['1 ₽ = 2 фишки','1 ₽ = 5 фишек','1 ₽ = 21 фишка','1 ₽ = 111 фишек']);
+    await tapMobileOrClick(device,width,'#session-actions-more > summary');
+    await until(device,'document.querySelector("#session-actions-more").open',"table actions expanded");
     await tapMobileOrClick(device,width,'#session-buy-in-default-btn');
     await until(device,'!!document.querySelector("#modal-form input[name=chips]")',"explicit standard setup");
     await enterAmount(device,1500);
