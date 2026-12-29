@@ -384,11 +384,19 @@ export function openModal({
   return new Promise((resolve) => {
     let submitting = false;
     let closed = false;
+    let closedByPointer=false;
+    const trackActivation=event=>{
+      const button=event.target.closest?.("button");
+      if(button?.matches("#modal-confirm-btn,#modal-cancel-btn,[data-session-sheet-action]")||event.target===root)
+        closedByPointer=event.isTrusted&&event.detail>0;
+    };
+    root.addEventListener("click",trackActivation,true);
     const close = (result) => {
       if (closed) return;
       closed = true;
       window.removeEventListener("poker-audience-change", closeOnAudienceChange);
       root.removeEventListener("click", closeOnBackdrop);
+      root.removeEventListener("click", trackActivation,true);
       root.removeEventListener("keydown", handleKeydown);
       viewport?.removeEventListener("resize", fitViewport);
       viewport?.removeEventListener("scroll", fitViewport);
@@ -397,6 +405,7 @@ export function openModal({
       root.innerHTML = "";
       if (app) app.inert = priorInert;
       if (priorFocus?.isConnected && !priorFocus.disabled) priorFocus.focus?.({ preventScroll: true });
+      window.dispatchEvent(new CustomEvent("poker-dialog-closed",{detail:{pointer:closedByPointer}}));
       resolve(result);
     };
 

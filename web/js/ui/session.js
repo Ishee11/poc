@@ -1609,6 +1609,9 @@ function renderPlayerSelect(selectId, players) {
 let sheetPointerBlockUntil=0;
 export function initSessionActions() {
   desktopSessionLayout.addEventListener("change",syncActiveSessionDisclosure);
+  window.addEventListener("poker-dialog-closed",event=>{
+    if(event.detail?.pointer && document.body.dataset.screen==="session") sheetPointerBlockUntil=performance.now()+280;
+  });
   document.addEventListener("click",event=>{
     if(!event.isTrusted||event.detail===0||performance.now()>=sheetPointerBlockUntil)return;
     const button=event.target.closest?.("button");
@@ -2094,7 +2097,6 @@ async function openPlayerActionSheet(playerId){
   const result=await openModal({title:t("session.playerActionsTitle",{name:findPlayerName(playerId)}),
     modalClass:"session-player-sheet",choices,showConfirm:false});
   if(!result||!target.inContext()||!target.player())return;
-  sheetPointerBlockUntil=performance.now()+280;
   switch(result.action){
     case "nominal": await configureBuyInNominal();break;
     case "standard":
