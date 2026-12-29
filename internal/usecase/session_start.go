@@ -10,29 +10,32 @@ import (
 )
 
 type StartSessionUseCase struct {
-	sessionReader SessionReader
-	sessionWriter SessionWriter
-	participants  SessionParticipantWriter
-	userPlayers   UserPlayerLinkRepository
-	txManager     TxManager
-	idGenerator   SessionIDGenerator
+	sessionReader  SessionReader
+	sessionCreator SessionCreator
+	participants   SessionParticipantWriter
+	userPlayers    UserPlayerLinkRepository
+	txManager      TxManager
+	idGenerator    SessionIDGenerator
+	receipts       CreationReceipts
 }
 
 func NewStartSessionUseCase(
 	sessionReader SessionReader,
-	sessionWriter SessionWriter,
+	sessionCreator SessionCreator,
 	participants SessionParticipantWriter,
 	userPlayers UserPlayerLinkRepository,
 	txManager TxManager,
 	idGenerator SessionIDGenerator,
+	receipts CreationReceipts,
 ) *StartSessionUseCase {
 	return &StartSessionUseCase{
-		sessionReader: sessionReader,
-		sessionWriter: sessionWriter,
-		participants:  participants,
-		userPlayers:   userPlayers,
-		txManager:     txManager,
-		idGenerator:   idGenerator,
+		sessionReader:  sessionReader,
+		sessionCreator: sessionCreator,
+		receipts:       receipts,
+		participants:   participants,
+		userPlayers:    userPlayers,
+		txManager:      txManager,
+		idGenerator:    idGenerator,
 	}
 }
 
@@ -40,6 +43,34 @@ func (uc *StartSessionUseCase) Execute(ctx context.Context, cmd command.StartSes
 	var result entity.SessionID
 
 	err := uc.txManager.RunInTx(ctx, func(tx Tx) error {
+		if cmd.ClientID != "" {
+			receipt, err := makeCreationReceipt("session", cmd.ClientID, string(cmd.UserID), cmd.ClientID,
+				struct {
+					ChipRate, BigBlind int64
+					Currency           entity.Currency
+				}{cmd.ChipRate, cmd.BigBlind, cmd.Currency})
+			if err != nil {
+				return err
+			}
+			fresh, err := uc.receipts.ClaimCreation(tx, receipt)
+			if err != nil {
+				return err
+			}
+			if fresh {
+				id, err := uc.execute(tx, cmd)
+				if err != nil {
+					return err
+				}
+				result = id
+				return nil
+			}
+			// A replay must not recreate a removed session or reopen a finished one.
+			if _, err := uc.sessionReader.FindByID(tx, entity.SessionID(cmd.ClientID)); err != nil {
+				return err
+			}
+			result = entity.SessionID(cmd.ClientID)
+			return nil
+		}
 		id, err := uc.execute(tx, cmd)
 		if err != nil {
 			return err
@@ -76,11 +107,14 @@ func (uc *StartSessionUseCase) execute(tx Tx, cmd command.StartSessionCommand) (
 		cmd.Currency = entity.CurrencyRUB
 	}
 
-	id := uc.idGenerator.New()
+	id := entity.SessionID(cmd.ClientID)
+	if id == "" {
+		id = uc.idGenerator.New()
+	}
 
 	session := entity.NewSession(id, rate, cmd.BigBlind, cmd.Currency, time.Now())
 
-	if err := uc.sessionWriter.Save(tx, session); err != nil {
+	if err := uc.sessionCreator.CreateOnly(tx, session); err != nil {
 		return "", err
 	}
 	if starterPlayerID != "" {

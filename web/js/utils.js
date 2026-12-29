@@ -319,6 +319,7 @@ export function openModal({
     const close = (result) => {
       if (closed) return;
       closed = true;
+      window.removeEventListener("poker-audience-change", closeOnAudienceChange);
       root.removeEventListener("click", closeOnBackdrop);
       root.removeEventListener("keydown", handleKeydown);
       root.hidden = true;
@@ -327,6 +328,8 @@ export function openModal({
       resolve(result);
     };
 
+    const closeOnAudienceChange = () => close(null);
+    window.addEventListener("poker-audience-change", closeOnAudienceChange);
     const closeOnBackdrop = (event) => {
       if (event.target === root && !submitting) close(null);
     };

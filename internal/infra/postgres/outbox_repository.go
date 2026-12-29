@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/ishee11/poc/internal/entity"
 	"github.com/ishee11/poc/internal/usecase"
 )
 
@@ -102,4 +103,18 @@ func (r *OutboxRepository) MarkFailed(tx usecase.Tx, eventID string, publishErr 
 	`, eventID, availableAt, publishErr.Error())
 
 	return err
+}
+
+func (r *OutboxRepository) MatchesFinishedSession(tx usecase.Tx, sessionID entity.SessionID, requestID string) (bool, error) {
+	var matched bool
+	err := tx.QueryRow(context.Background(), `
+        SELECT EXISTS (
+            SELECT 1 FROM sessions s JOIN outbox_events e ON e.aggregate_id = s.id
+            WHERE s.id = $1 AND s.status = 'finished'
+              AND e.id = $2 AND e.aggregate_type = $3 AND e.event_type = $4
+              AND e.payload->>'session_id' = s.id AND e.payload->>'request_id' = $5
+        )
+    `, sessionID, usecase.OutboxEventSessionFinished+":"+string(sessionID),
+		usecase.OutboxAggregateSession, usecase.OutboxEventSessionFinished, requestID).Scan(&matched)
+	return matched, err
 }

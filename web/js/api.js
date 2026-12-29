@@ -1,3 +1,4 @@
+import { expectedAccount } from "./offline-identity.js";
 import {
   createRequestClient,
   createRequestId,
@@ -10,7 +11,19 @@ const API = window.location.origin;
 
 // ===== core =====
 
-const request = createRequestClient({ baseURL: API });
+const rawRequest = createRequestClient({ baseURL: API });
+function request(path, options = {}) {
+  const account = options.expectedAccount ?? expectedAccount();
+  const { expectedAccount: _expected, offlineV1 = false, ...rest } = options;
+  return rawRequest(offlineV1 ? "/offline/v1" + path : path, {
+    ...rest,
+    headers: {
+      "Content-Type": "application/json", Accept: "application/json",
+      ...rest.headers,
+      ...(account && !path.startsWith("/auth/") ? { "X-Poker-Account": account } : {}),
+    },
+  });
+}
 
 function withRequestId(resultPromise, requestId) {
   return resultPromise.then((result) => ({ ...result, requestId }));
@@ -153,25 +166,25 @@ function rid() {
 
 // ===== sessions =====
 
-export function startSession({ sessionId, chipRate, bigBlind, currency }) {
+export function startSession({ sessionId, chipRate, bigBlind, currency, requestId, expectedAccount, offlineV1 }) {
   return request("/sessions/start", {
-    method: "POST",
+    method: "POST", expectedAccount, offlineV1,
     body: JSON.stringify({
-      // session_id: sessionId,
+      client_id: sessionId || undefined,
       chip_rate: chipRate,
       big_blind: bigBlind,
       currency,
-      request_id: rid(),
+      request_id: requestId || rid(),
     }),
   });
 }
 
-export function finishSession({ sessionId }) {
+export function finishSession({ sessionId, requestId, expectedAccount, offlineV1 }) {
   return request("/sessions/finish", {
-    method: "POST",
+    method: "POST", expectedAccount, offlineV1,
     body: JSON.stringify({
       session_id: sessionId,
-      request_id: rid(),
+      request_id: requestId || rid(),
     }),
   });
 }
@@ -296,33 +309,33 @@ export function saveSettlementTransfers(sessionId, transfers) {
 
 // ===== operations =====
 
-export function buyIn({ sessionId, playerId, chips, requestId }) {
+export function buyIn({ sessionId, playerId, chips, requestId, expectedAccount, offlineV1 }) {
   const command = serializeBuyInCommand({ sessionId, playerId, chips, requestId });
   return withRequestId(
     request("/operations/buy-in", {
-      method: "POST",
+      method: "POST", expectedAccount, offlineV1,
       body: JSON.stringify(command.payload),
     }),
     command.requestId,
   );
 }
 
-export function cashOut({ sessionId, playerId, chips, requestId }) {
+export function cashOut({ sessionId, playerId, chips, requestId, expectedAccount, offlineV1 }) {
   const command = serializeCashOutCommand({ sessionId, playerId, chips, requestId });
   return withRequestId(
     request("/operations/cash-out", {
-      method: "POST",
+      method: "POST", expectedAccount, offlineV1,
       body: JSON.stringify(command.payload),
     }),
     command.requestId,
   );
 }
 
-export function reverseOperation({ operationId, sessionId, requestId }) {
+export function reverseOperation({ operationId, sessionId, requestId, expectedAccount, offlineV1 }) {
   const command = serializeReverseOperationCommand({ operationId, requestId });
   return withRequestId(
     request(`/operations/reverse?session_id=${encodeURIComponent(sessionId)}`, {
-      method: "POST",
+      method: "POST", expectedAccount, offlineV1,
       body: JSON.stringify(command.payload),
     }),
     command.requestId,
@@ -331,12 +344,13 @@ export function reverseOperation({ operationId, sessionId, requestId }) {
 
 // ===== players =====
 
-export function createPlayer(name) {
+export function createPlayer(name, { playerId, requestId, expectedAccount, offlineV1 } = {}) {
   return request("/players", {
-    method: "POST",
+    method: "POST", expectedAccount, offlineV1,
     body: JSON.stringify({
       name,
-      request_id: rid(),
+      client_id: playerId || undefined,
+      request_id: requestId || rid(),
     }),
   });
 }

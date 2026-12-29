@@ -1,3 +1,5 @@
+import { accountScope, gameWritesSupported, hasOfflineGrant } from "../offline-identity.js";
+import { readViewCache, writeViewCache } from "../scoped-local-db.js";
 import {
   adminDeletePlayer,
   adminRenamePlayer,
@@ -49,7 +51,16 @@ export async function loadPlayers(sessionId) {
   renderPlayers();
 }
 
-export async function loadPlayersOverview() {
+export async function loadPlayersOverview({ cacheOnly = false } = {}) {
+  const scope = accountScope();
+  const cached = readViewCache("players-overview");
+  if (Array.isArray(cached?.players) && Array.isArray(cached?.recent)) {
+    state.overviewPlayersAll = cached.players;
+    state.overviewActiveRecentPlayerIds = new Set(cached.recent);
+    applyPlayersOverviewFilter();
+  }
+  if (cacheOnly) return;
+
   const recentFrom = recentPlayersCutoffDate();
   const [playersRes, statsRes, recentStatsRes] = await withLoading("#overview-players-wrap", () =>
     Promise.all([
@@ -58,6 +69,8 @@ export async function loadPlayersOverview() {
       getPlayersStats({ limit: 1000, from: recentFrom }),
     ]));
 
+  if (scope !== accountScope() || !playersRes.ok || !statsRes.ok || !recentStatsRes.ok)
+    return [playersRes, statsRes, recentStatsRes];
   const players = Array.isArray(playersRes.body) ? playersRes.body : [];
   const stats = Array.isArray(statsRes.body) ? statsRes.body : [];
   const recentStats = Array.isArray(recentStatsRes.body) ? recentStatsRes.body : [];
@@ -82,6 +95,8 @@ export async function loadPlayersOverview() {
     };
   });
 
+  writeViewCache("players-overview", { players: state.overviewPlayersAll, recent: [...activeRecentPlayerIds] }, scope);
+  writeViewCache("table-players", state.overviewPlayersAll, scope);
   applyPlayersOverviewFilter();
   return [playersRes, statsRes, recentStatsRes];
 }
@@ -153,7 +168,9 @@ export function renderPlayersOverview() {
 }
 
 export async function openPlayersStats({ replace = false } = {}) {
+  const scope = accountScope(), path = window.location.pathname;
   await loadPlayersStatsPage();
+  if (scope !== accountScope() || path !== window.location.pathname) return;
   setScreen("players-stats");
   if (replace) {
     replaceRoute(routeToPlayersStats());
@@ -163,7 +180,9 @@ export async function openPlayersStats({ replace = false } = {}) {
 }
 
 export async function loadPlayersStatsPage() {
+  const scope = accountScope();
   const res = await getPlayersStats({ limit: 1000 });
+  if (scope !== accountScope()) return;
   if (!res.ok) {
     console.error("loadPlayersStatsPage failed:", res.text);
     state.playersStatsRows = [];
@@ -365,10 +384,12 @@ export async function loadPlayerDetail(
     state.selectedPlayerFilters = { from: "", to: "" };
   }
 
+  const scope = accountScope(), path = window.location.pathname;
   const res = await getPlayerStats(playerId, {
     ...state.selectedPlayerFilters,
     guestPlayerId: sessionAccessOptions().guestPlayerId,
   });
+  if (scope !== accountScope() || path !== window.location.pathname) return;
   if (!res.ok) {
     console.error("loadPlayerDetail failed:", res.text);
     return;
@@ -577,7 +598,7 @@ export function renderPlayers() {
 
 function canMutateCurrentSession() {
 	if (!state.authUiEnabled) return true;
-	return Boolean(state.authUser && state.session?.canMutate);
+	return Boolean(gameWritesSupported() && state.authUser && (state.authChecked || hasOfflineGrant()) && state.session?.canMutate);
 }
 
 export function renderPlayerDetail() {

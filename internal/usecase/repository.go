@@ -75,6 +75,10 @@ type SessionLocker interface {
 	FindByIDForUpdate(tx Tx, sessionID entity.SessionID) (*entity.Session, error)
 }
 
+type SessionCreator interface {
+	CreateOnly(tx Tx, session *entity.Session) error
+}
+
 type SessionWriter interface {
 	Save(tx Tx, session *entity.Session) error
 }

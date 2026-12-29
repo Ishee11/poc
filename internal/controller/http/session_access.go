@@ -24,7 +24,7 @@ func (a *sessionAccessAuthorizer) viewer(r *http.Request) (*entity.AuthUserID, b
 		return nil, false, nil
 	}
 
-	principal, err := a.authUC.CurrentUser(r.Context(), cookie.Value)
+	principal, err := apiPrincipal(r, a.authUC, cookie.Value)
 	if err != nil {
 		if errors.Is(err, entity.ErrUnauthorized) {
 			return nil, false, nil
@@ -42,7 +42,7 @@ func (a *sessionAccessAuthorizer) principal(r *http.Request) (*usecase.AuthPrinc
 	if err != nil || cookie.Value == "" {
 		return nil, entity.ErrUnauthorized
 	}
-	return a.authUC.CurrentUser(r.Context(), cookie.Value)
+	return apiPrincipal(r, a.authUC, cookie.Value)
 }
 
 func (a *sessionAccessAuthorizer) requireAuthenticated(w http.ResponseWriter, r *http.Request) (*usecase.AuthPrincipal, bool) {

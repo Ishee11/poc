@@ -35,6 +35,12 @@ type OutboxWriter interface {
 	Save(tx Tx, event OutboxEvent) error
 }
 
+type FinishEventStore interface {
+	OutboxWriter
+	// MatchesFinishedSession checks both the current session status and its original finish event.
+	MatchesFinishedSession(tx Tx, sessionID entity.SessionID, requestID string) (bool, error)
+}
+
 type OutboxRelayRepository interface {
 	FetchPending(tx Tx, limit int) ([]OutboxEvent, error)
 	MarkPublished(tx Tx, eventID string, publishedAt time.Time) error

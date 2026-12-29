@@ -8,6 +8,7 @@ import (
 )
 
 type StartSessionRequest struct {
+	ClientID string `json:"client_id,omitempty"`
 	ChipRate int64  `json:"chip_rate"`
 	BigBlind int64  `json:"big_blind"`
 	Currency string `json:"currency"`
@@ -75,6 +76,7 @@ type SaveSettlementTransfersRequest struct {
 }
 
 type CreatePlayerRequest struct {
+	ClientID  string `json:"client_id,omitempty"`
 	RequestID string `json:"request_id" example:"req-123"`
 	Name      string `json:"name" example:"Alice"`
 }
@@ -105,10 +107,11 @@ type RegisterRequest struct {
 }
 
 type AuthConfigResponse struct {
-	Enabled          bool `json:"enabled"`
-	OpenRegistration bool `json:"open_registration"`
-	TelegramEnabled  bool `json:"telegram_enabled"`
-	TelegramBotEnabled bool `json:"telegram_bot_enabled"`
+	OfflineFirstVersion int    `json:"offline_first_version,omitempty"`
+	Enabled             bool   `json:"enabled"`
+	OpenRegistration    bool   `json:"open_registration"`
+	TelegramEnabled     bool   `json:"telegram_enabled"`
+	TelegramBotEnabled  bool   `json:"telegram_bot_enabled"`
 	TelegramBotUsername string `json:"telegram_bot_username,omitempty"`
 }
 

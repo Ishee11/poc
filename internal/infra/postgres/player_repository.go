@@ -20,11 +20,17 @@ func NewPlayerRepository() *PlayerRepository {
 func (r *PlayerRepository) Create(tx usecase.Tx, p *entity.Player) error {
 	q := `
 		INSERT INTO players (id, name)
-		VALUES ($1, $2)
+		VALUES ($1, $2) ON CONFLICT (id) DO NOTHING
 	`
 
-	_, err := tx.Exec(context.Background(), q, p.ID(), p.Name())
-	return err
+	tag, err := tx.Exec(context.Background(), q, p.ID(), p.Name())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return entity.ErrIdempotencyPayloadMismatch
+	}
+	return nil
 }
 
 // --- НОВОЕ ---

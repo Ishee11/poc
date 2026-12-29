@@ -20,8 +20,17 @@ import (
 // @Failure 409 {object} ErrorResponse
 // @Router /players [post]
 func (h *PlayerHandler) CreatePlayer(w http.ResponseWriter, r *http.Request) {
+	h.createPlayer(w, r, false)
+}
+
+func (h *PlayerHandler) offlineCreatePlayer(w http.ResponseWriter, r *http.Request) {
+	h.createPlayer(w, r, true)
+}
+
+func (h *PlayerHandler) createPlayer(w http.ResponseWriter, r *http.Request, requireClientID bool) {
 	defer r.Body.Close()
-	if _, ok := h.access.requireAuthenticated(w, r); !ok {
+	principal, ok := h.access.requireAuthenticated(w, r)
+	if !ok {
 		return
 	}
 
@@ -32,16 +41,25 @@ func (h *PlayerHandler) CreatePlayer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if requireClientID && req.ClientID == "" {
+		writeErr(w, r, http.StatusBadRequest, "client_id_required", nil)
+		return
+	}
 	// базовая валидация
 	if req.RequestID == "" || req.Name == "" {
 		writeErr(w, r, http.StatusBadRequest, "invalid_request", nil)
 		return
 	}
 
-	id, err := h.createPlayerUC.Execute(r.Context(), command.CreatePlayerCommand{
+	cmd := command.CreatePlayerCommand{
+		ClientID:  req.ClientID,
 		RequestID: req.RequestID,
 		Name:      req.Name,
-	})
+	}
+	if principal != nil {
+		cmd.UserID = string(principal.UserID)
+	}
+	id, err := h.createPlayerUC.Execute(r.Context(), cmd)
 	if err != nil {
 		writeError(w, r, err)
 		return

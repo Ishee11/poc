@@ -188,3 +188,18 @@ func (r *SessionRepository) FindByIDForUpdate(
 		totalCashOut,
 	), nil
 }
+
+// CreateOnly never upserts a client-selected session identity.
+func (r *SessionRepository) CreateOnly(tx usecase.Tx, s *entity.Session) error {
+	tag, err := tx.Exec(context.Background(), `
+        INSERT INTO sessions (id, chip_rate, big_blind, currency, status, created_at, total_buy_in, total_cash_out)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING
+    `, s.ID(), s.ChipRate().Value(), s.BigBlind(), s.Currency(), s.Status(), s.CreatedAt(), s.TotalBuyIn(), s.TotalCashOut())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return entity.ErrSessionAlreadyExists
+	}
+	return nil
+}

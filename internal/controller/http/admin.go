@@ -265,7 +265,7 @@ func (h *AdminHandler) requireAdminPrincipal(w http.ResponseWriter, r *http.Requ
 		return nil
 	}
 
-	principal, err := h.authUC.CurrentUser(r.Context(), cookie.Value)
+	principal, err := apiPrincipal(r, h.authUC, cookie.Value)
 	if err != nil {
 		writeError(w, r, err)
 		return nil
