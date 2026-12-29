@@ -4321,7 +4321,7 @@ body:has(#global-sync-bar[data-compact="true"]) #screen-session #session-sync-st
 }
 .session-actions-more > summary::-webkit-details-marker,
 .session-actions-more > summary::after {display:none;}
-.session-actions-more[open] > summary {background:var(--surface-soft);}
+.session-actions-more[open] > summary {background:var(--surface-soft); margin:0;}
 .session-actions-more > summary:focus-visible {
     outline:2px solid #e6f4eb; outline-offset:2px;
 }
@@ -4634,6 +4634,7 @@ body:has(#global-sync-bar[data-compact="true"]) #screen-session #session-sync-st
     }
     /* Global notices remain readable but must not cover the active Undo.
        Existing pointer-events:none keeps them from intercepting touches. */
+    body[data-screen="session"]:has(#modal-root:not([hidden])) #page-notice,
     body[data-screen="session"]:has(#screen-session[data-session-status="active"]:not([data-conflict="true"]) #session-last-record:not([hidden])) #page-notice {
         top:calc(max(8px, env(safe-area-inset-top, 0px)) + 48px);
         bottom:auto;
