@@ -1,209 +1,72 @@
 name: Deploy Dev
-
 on:
   push:
-    branches: ["dev"]
+    branches: [dev]
+  workflow_dispatch:
+
+permissions: {}
 
 concurrency:
-  group: poker-dev-deploy
+  group: poker-CD-dev
   cancel-in-progress: false
 
 jobs:
-  checks:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - uses: golangci/golangci-lint-action@v8
-        with:
-          version: v2.4.0
-          args: --timeout=5m
-
-      - name: Run Go tests
-        run: go test ./...
-
-      - name: Run web checks
-        run: node scripts/check-web.mjs
-
-  deploy-dev:
-    needs: checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+  gate:
+    if: github.repository == 'Ishee11/poc' && github.ref == 'refs/heads/dev' && vars.POKER_CD_ENABLE_DEV == 'true'
     permissions:
       contents: read
-      packages: write
-    env:
-      IMAGE_NAME: ghcr.io/ishee11/poc
-      IMAGE_TAG: dev-${{ github.sha }}
+      actions: read
+    uses: ./.github/workflows/poker-release-gate.yml
+    with:
+      phase: dev
 
+  build-dev:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Stage only. This job never sees a VPS SSH credential.
+    permissions: { contents: read, packages: write }
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build once and publish immutable digest
+        id: image
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ needs.gate.outputs.tree }}
+          SCHEMA: ${{ needs.gate.outputs.schema }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
+          test "$(git rev-parse HEAD:internal/infra/postgres/migrations)" = "$SCHEMA"
+          name=ghcr.io/ishee11/poc
+          tag="$name:sha-$GITHUB_SHA"
+          index=$(sha256sum web/index.html | cut -d' ' -f1); sw=$(sha256sum web/sw.js | cut -d' ' -f1)
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # Always build this trusted checkout. Reusing an old tag would trust its
+          # self-declared source labels instead of the contents produced by this run.
+          metadata=$(mktemp)
+          docker buildx build --platform linux/amd64 --provenance=false --push --metadata-file "$metadata" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" --label io.poker.tree="$TREE" \
+            --label io.poker.schema="$SCHEMA" --label io.poker.index="$index" --label io.poker.sw="$sw" --tag "$tag" .
+          digest=$(jq -er '.["containerimage.digest"]' "$metadata")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          # The manifest digest from this build, not a subsequent resolve of the mutable tag.
+          docker pull "$name@$digest"
+          python3 deploy/release/image_smoke.py "$name@$digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          platforms: linux/amd64
-          push: true
-          tags: ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Deploy to VPS (dev)
-        uses: appleboy/ssh-action@v1
-        with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: root
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          script: |
-            set -euo pipefail
-
-            echo "== Disk before deploy =="
-            df -h
-            docker system df || true
-
-            echo "== Pull project =="
-            if [ ! -d /app-dev/.git ]; then
-              git clone --depth 1 -b dev https://github.com/Ishee11/poc.git /app-dev
-            else
-              git -C /app-dev fetch --depth 1 origin dev
-              git -C /app-dev reset --hard origin/dev
-              git -C /app-dev clean -fd
-            fi
-            cd /app-dev
-
-            test -f docker-compose.dev.yml
-            test -f docker-compose.registry.yml
-
-            echo "== Write app env =="
-            printf '%s\n' \
-              "APP_IMAGE=${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}" \
-              "AUTH_SEED_ADMIN_EMAIL=${{ secrets.AUTH_SEED_ADMIN_EMAIL }}" \
-              "AUTH_SEED_ADMIN_PASSWORD=${{ secrets.AUTH_SEED_ADMIN_PASSWORD }}" \
-              "AUTH_SEED_USER_EMAIL=${{ secrets.AUTH_SEED_USER_EMAIL }}" \
-              "AUTH_SEED_USER_PASSWORD=${{ secrets.AUTH_SEED_USER_PASSWORD }}" \
-              "APP_ORIGIN=https://dev.semenovv.space" \
-              "TELEGRAM_OIDC_ENABLED=${{ secrets.TELEGRAM_OIDC_ENABLED }}" \
-              "TELEGRAM_OIDC_CLIENT_ID=${{ secrets.TELEGRAM_OIDC_CLIENT_ID }}" \
-              "TELEGRAM_OIDC_CLIENT_SECRET=${{ secrets.TELEGRAM_OIDC_CLIENT_SECRET }}" \
-              "PUSH_ENABLED=false" \
-              "KAFKA_ENABLED=false" \
-              "PUSH_SUBJECT=${{ secrets.PUSH_SUBJECT }}" \
-              "PUSH_VAPID_PUBLIC_KEY=${{ secrets.PUSH_VAPID_PUBLIC_KEY }}" \
-              "PUSH_VAPID_PRIVATE_KEY=${{ secrets.PUSH_VAPID_PRIVATE_KEY }}" \
-              > .env.app
-            chmod 600 .env.app
-
-            echo "== Check docker cache pressure =="
-            available_kb=$(df --output=avail / | tail -n 1 | tr -d ' ')
-            min_available_kb=$((3 * 1024 * 1024))
-
-            if [ "$available_kb" -lt "$min_available_kb" ]; then
-              echo "Low disk space: ${available_kb}KB available. Pruning docker build cache."
-              docker builder prune -af || true
-            else
-              echo "Keeping docker build cache: ${available_kb}KB available."
-            fi
-
-            echo "== Start dev postgres =="
-            docker-compose -p poker-dev -f docker-compose.dev.yml up -d db
-
-            echo "== Wait for dev postgres =="
-            ready=0
-
-            for i in {1..20}; do
-              if docker exec poker-db-dev pg_isready -U poker; then
-                echo "Dev postgres is ready"
-                ready=1
-                break
-              fi
-
-              echo "Waiting for dev postgres..."
-              sleep 2
-            done
-
-            if [ "$ready" != "1" ]; then
-              echo "Dev postgres is not ready"
-              docker logs poker-db-dev --tail=100 || true
-              exit 1
-            fi
-
-            echo "== Preserve and back up the existing dev database =="
-            # Never drop the development schema or implicitly copy production
-            # data. Deployment operates on the independent dev database only.
-            umask 077
-            backup_dir=/var/backups/poker-dev
-            install -d -m 700 "$backup_dir"
-            stamp=$(date -u +%Y%m%dT%H%M%SZ)
-            backup="$backup_dir/poker-dev-$stamp.dump"
-            partial=$(mktemp "$backup_dir/.poker-dev-$stamp.XXXXXX")
-            trap 'rm -f -- "$partial"' EXIT
-            docker exec poker-db-dev pg_dump -U poker -d poker -Fc --no-owner --no-privileges > "$partial"
-            test -s "$partial"
-            docker exec -i poker-db-dev pg_restore --list < "$partial" >/dev/null
-            mv -- "$partial" "$backup"
-            sha256sum "$backup" > "$backup.sha256"
-            sha256sum -c "$backup.sha256"
-            trap - EXIT
-
-            echo "== Log in to GHCR =="
-            printf '%s' '${{ github.token }}' | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
-
-            echo "== Pull app image =="
-            docker-compose --env-file .env.app -p poker-dev -f docker-compose.dev.yml -f docker-compose.registry.yml pull app
-
-            echo "== Start dev app =="
-            docker-compose --env-file .env.app -p poker-dev -f docker-compose.dev.yml -f docker-compose.registry.yml up -d --no-deps --no-build --force-recreate app
-
-            echo "== Check dev app logs =="
-            sleep 3
-            docker logs poker-app-dev --tail=50 || true
-
-            echo "== Wait for dev app health =="
-            healthy=0
-
-            for i in {1..20}; do
-              if curl -fsS http://127.0.0.1:18080/health >/dev/null; then
-                echo "Dev app is healthy"
-                healthy=1
-                break
-              fi
-
-              echo "Waiting for dev app health..."
-              sleep 3
-            done
-
-            if [ "$healthy" != "1" ]; then
-              echo "Dev app is not healthy"
-              docker logs poker-app-dev --tail=100 || true
-              exit 1
-            fi
-
-            echo "== Docker cleanup =="
-            docker image prune -af --filter "until=24h" || true
-            docker builder prune -af --filter "until=24h" || true
-
-            echo "== Disk after deploy =="
-            df -h
-            docker system df || true
-
-            echo "== Done =="
+  apply:
+    needs: [gate, build-dev]
+    permissions: { contents: read }
+    uses: ./.github/workflows/poker-release-apply.yml
+    with:
+      phase: dev
+      tree: ${{ needs.gate.outputs.tree }}
+      digest: ${{ needs.build-dev.outputs.digest }}
