@@ -377,7 +377,8 @@ async function compactTableScenario(count,width,height){
     const menuPoint=await point(t,menuTrigger);
     const geometry=()=>evalJS(t,`(async()=>{
       await document.fonts.ready;await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
-      return [document.querySelector('.session-quick-actions'),document.querySelector('.session-players-panel'),...document.querySelectorAll('#players-wrap .player-row')].map(e=>{const r=e.getBoundingClientRect();return [r.x,r.y+scrollY,r.width,r.height]});
+      const header=document.querySelector('.session-quick-actions').getBoundingClientRect();
+      return {header:[header.width,header.height],rows:[document.querySelector('.session-players-panel'),...document.querySelectorAll('#players-wrap .player-row')].map(e=>{const r=e.getBoundingClientRect();return [r.x,r.y+scrollY,r.width,r.height]})};
     })()`);
     const closedGeometry=await geometry();
     await touch(t,menuPoint);await until(t,menuOpen,"touch opens actions");
