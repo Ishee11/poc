@@ -368,13 +368,17 @@ async function openConnectionStatus(t){
   await assertTargets(t,["#session-connection-close"]);
 }
 async function closeConnectionStatus(t,{touchRepeat=false}={}){
-  if(touchRepeat){
-    const xy=await point(t,"#session-connection-close");await touch(t,xy);
-    await until(t,`!${testVisible(warningDialog)}`,"actual connection close touch");await touch(t,xy);
-    assert.equal(await evalJS(t,modalOpen),false,"closing connection modal cannot click through into a gameplay dialog");
-  }else await pressKey(t,"Escape");
+  const xy=touchRepeat?await point(t,"#session-connection-close"):null;
+  if(touchRepeat)await touch(t,xy);else await pressKey(t,"Escape");
   await until(t,`!${testVisible(warningDialog)}`,"connection detail closed");
-  if(await visible(t,warningTrigger))assert.equal(await evalJS(t,`document.activeElement===document.querySelector(${JSON.stringify(warningTrigger)})`),true,"restore focus to visible connection summary");
+  // Native dialog close dispatch/focus restoration is asynchronous. Verify
+  // the restored focus before deliberately delivering a new physical tap,
+  // which may itself focus another underlying control without activating it.
+  if(await visible(t,warningTrigger))await until(t,`document.activeElement===document.querySelector(${JSON.stringify(warningTrigger)})`,"restore focus to visible connection summary");
+  if(touchRepeat){
+    await touch(t,xy);
+    assert.equal(await evalJS(t,modalOpen),false,"closing connection modal cannot click through into a gameplay dialog");
+  }
   await delay(350);
 }
 const pulseTableConnection=async()=>{
