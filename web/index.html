@@ -1365,6 +1365,9 @@
                             <span data-i18n="session.players">Players</span>
                             <small id="active-roster-count"></small>
                         </div>
+                        <button type="button" class="secondary session-sync-summary-btn"
+                            id="session-sync-summary-btn" aria-haspopup="dialog" aria-controls="session-connection-dialog" hidden></button>
+                        <span id="session-connection-announcement" role="status" aria-live="polite" aria-atomic="true" class="visually-hidden"></span>
                         <details id="session-actions-more" class="session-actions-more" hidden>
                             <summary data-i18n-aria-label="session.moreActions" aria-label="More actions">···</summary>
                             <div class="session-actions-popup">
@@ -1691,6 +1694,15 @@
 
         </div>
 
+        <dialog id="session-connection-dialog" aria-labelledby="session-connection-title">
+            <div class="session-connection-header">
+                <h2 id="session-connection-title" data-i18n="sync.tableConnectionTitle">Connection and saving</h2>
+                <form method="dialog"><button type="submit" class="secondary"
+                    id="session-connection-close" data-i18n="common.close">Close</button></form>
+            </div>
+            <div id="session-connection-content"></div>
+            <p id="session-connection-restored" role="status" hidden data-i18n="sync.tableConnectionRestored">Connection restored.</p>
+        </dialog>
         <div id="modal-root" class="modal-root" hidden></div>
 
         <script

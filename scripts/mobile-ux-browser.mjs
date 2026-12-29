@@ -200,7 +200,11 @@ try {
   await until(device,'document.body.dataset.screen==="session" && location.pathname==="/session/'+id+'"', "return offline to original game");
   assert.equal(await evalJS(device,'[...document.querySelectorAll("[data-session-action-mode]")].some(e=>!e.closest("[hidden]")&&e.getClientRects().length)'),false);
   assert.match(await evalJS(device,'document.querySelector("[data-session-quick-buy-player]").textContent'),/5[\s\u00a0]000/);
-  await until(device,'document.querySelector("#global-sync-bar").dataset.compact!=="true" && !document.querySelector("#global-sync-bar").hidden',"offline warning visible");
+  await until(device,'!document.querySelector("#session-sync-summary-btn").hidden',"compact offline warning visible");
+  await tap(device,"#session-sync-summary-btn");
+  await until(device,'document.querySelector("#session-connection-dialog").open && !document.querySelector("#global-sync-bar").hidden',"offline details reachable");
+  await tap(device,"#session-connection-close");
+  await until(device,'!document.querySelector("#session-connection-dialog").open',"offline details closed");
   await cdp("Network.emulateNetworkConditions",{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1},device);
   await tap(device,"#header-account-btn");
   await until(device,'document.body.dataset.screen==="account" && !document.getElementById("account-footer-actions").hidden',"profile readiness");

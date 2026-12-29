@@ -1,8 +1,7 @@
 import { gameSettlement,formatMinorMoney } from "../game-settlement.js";
 import {readBuyInNominal,quickBuyGuard,quickBuyKey} from "../session-workflow.js";
 import { playedStartAt } from "../game-time.js";
-import { accountScope, gameWritesSupported, hasOfflineGrant, readOfflineGrant } from "../offline-identity.js";
-import { quietActiveTableSync } from "../sync-status.js";
+import { accountScope, gameWritesSupported, hasOfflineGrant } from "../offline-identity.js";
 import { readViewCache, readViewCacheEntry, writeViewCache, deleteViewCache, currentScopeUsable } from "../scoped-local-db.js";
 import {
   adminDeletePlayer,
@@ -553,13 +552,8 @@ export function renderPlayers() {
   const players=list.order.map(id=>byId.get(id));
   const currentQueue=state.outboxQueueKnown?(state.outboxSessionStatuses.find(row=>row.sessionId===state.activeSessionId)||{pendingCount:0,blockedCount:0}):null;
   const settlement=gameSettlement({session:state.session,players,queue:currentQueue,fresh:state.sessionDataSource==="server"&&state.sessionRefreshStatus==="fresh"});
-  const grant=readOfflineGrant();
-  const quietSync=quietActiveTableSync(state,{
-    onSessionScreen:document.body.dataset.screen==="session",online:navigator.onLine!==false,
-    scopeUsable:currentScopeUsable(),grantExpiring:grant&&grant.expires-Date.now()<2*3600000,
-  });
   const playerPending=new Map();
-  if(!quietSync)for(const op of state.operations)if(op.sync_status==="pending")playerPending.set(op.player_id,(playerPending.get(op.player_id)||0)+1);
+  if(!mutable)for(const op of state.operations)if(op.sync_status==="pending")playerPending.set(op.player_id,(playerPending.get(op.player_id)||0)+1);
   const desiredIds = players.map(playerId);
   const desiredSet = new Set(desiredIds);
   const currentIds = Array.from(wrap.children, (row) => row.dataset.openPlayer).filter(Boolean);

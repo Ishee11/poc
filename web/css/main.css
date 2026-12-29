@@ -4659,3 +4659,68 @@ body[data-table-gesture-hold="true"] #session-sync-status-detail[data-table-gest
 body[data-table-gesture-hold="true"]:has(#global-sync-bar[data-compact="true"]) #screen-session #session-sync-status[data-table-gesture-element="true"][data-sync-status="online_fresh"]:not(:has(button:not([hidden]))) {
     display:flex!important;visibility:hidden;pointer-events:none;
 }
+
+/* Table connection warnings occupy the existing sticky roster heading,
+   never a new layout row. The same detailed recovery controls live in an
+   explicitly opened dialog while the table remains writable. */
+#screen-session[data-connection-compact="true"] .session-quick-actions {
+    grid-template-columns:minmax(0,1fr) minmax(0,auto) 44px;
+    min-height:44px;
+    top:env(safe-area-inset-top,0px);
+}
+#screen-session[data-connection-compact="true"] .session-actions-more {grid-column:3;}
+#screen-session[data-connection-compact="true"] .session-sync-summary-btn {
+    grid-column:2; grid-row:1; min-height:44px; height:44px; min-width:44px;
+    max-width:min(162px,48vw); padding:3px 7px; color:#ffdfaa;
+    background:transparent; border:1px solid #6c5735; border-radius:8px;
+    font-size:.78rem; line-height:1.15; font-weight:650; white-space:normal;
+    overflow-wrap:anywhere; text-align:center; box-shadow:none;
+}
+#screen-session[data-connection-compact="true"] .session-sync-summary-btn[data-connection-severity="retry"] {
+    color:#ffb1a5; border-color:#82544b;
+}
+#screen-session .session-sync-summary-btn:focus-visible {outline:2px solid #e6f4eb;outline-offset:2px;}
+#screen-session[data-connection-compact="true"] #players-wrap .player-row {
+    scroll-margin-block:54px 108px;
+}
+#screen-session[data-session-status="active"] #players-wrap .player-row:hover {
+    transform:none;
+}
+/* "Saving"/"Saved" or larger explicit nominals must not resize the left
+   name target. Both labels and full accessible names remain intact. */
+#screen-session[data-session-status="active"] #players-wrap .session-player-primary {
+    flex:0 0 clamp(104px,30vw,126px); width:clamp(104px,30vw,126px);
+    min-width:104px; max-width:45%; height:48px; min-height:48px;
+    font-size:.94rem; line-height:1.12; padding:4px 6px;
+}
+#session-connection-dialog {
+    width:min(440px,calc(100% - 16px)); max-width:100%;
+    max-height:calc(100dvh - max(16px,calc(env(safe-area-inset-top,0px) + env(safe-area-inset-bottom,0px))));
+    color:var(--text); background:#101a15; border:1px solid #485c51;
+    border-radius:14px; padding:14px; box-shadow:var(--shadow);
+    flex-direction:column; gap:10px; overflow:hidden;
+}
+#session-connection-dialog[open] {display:flex;}
+#session-connection-dialog::backdrop {background:rgba(0,3,2,.75);}
+#session-connection-dialog .session-connection-header {
+    display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; gap:8px;
+}
+#session-connection-dialog .session-connection-header h2 {
+    margin:0; color:var(--text); font-family:inherit;font-weight:650;font-size:1.08rem;line-height:1.2;
+    min-width:0; overflow-wrap:anywhere;
+}
+#session-connection-dialog .session-connection-header form {margin:0;}
+#session-connection-dialog button {min-width:44px;min-height:44px;white-space:normal;overflow-wrap:anywhere;}
+#session-connection-content {
+    display:grid; gap:8px; overflow-y:auto; overscroll-behavior:contain;
+    min-height:0; min-width:0;
+}
+#session-connection-content #global-sync-bar {position:static;z-index:auto;margin:0;}
+#session-connection-content #session-sync-status,
+#session-connection-content #session-sync-status-detail,
+#session-connection-content #workspace-game-time-note {margin:0;overflow-wrap:anywhere;}
+#session-connection-content .session-status-row:not(:has(.session-status[data-pending="true"],button:not([hidden]))) {display:none;}
+#session-connection-restored {margin:0;color:#b9f4d0;}
+@media(max-width:720px) {
+    #session-connection-dialog {margin:auto auto max(8px,env(safe-area-inset-bottom,0px));}
+}

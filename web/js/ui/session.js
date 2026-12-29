@@ -87,6 +87,7 @@ import {
   routeToSessionResults,
   setScreen,
   showNotice,
+  renderTableConnectionPresentation,
   withLoading,
   playerId,
   playerName,
@@ -734,6 +735,7 @@ export function renderSession() {
   if(rosterCount) rosterCount.textContent=formatNumber(state.players.length);
 	const canMutate = canMutateCurrentSession();
   const onTable = Number(session.totalChips) || 0;
+  if(workspace)workspace.dataset.sessionMutable=String(isActive&&canMutate);
 
   if (titleDate) {
     titleDate.textContent = formatSessionDate(playedStartAt(session));
@@ -892,6 +894,7 @@ export function renderSessionSyncStatus() {
     detailText = t("sync.unconfirmedTotals");
   detail.hidden = !detailText;
   detail.textContent = detailText;
+  renderTableConnectionPresentation(state);
 }
 
 // Expanded history is a read-only view, separate from the 50-operation projection.
@@ -1663,6 +1666,8 @@ function holdTableGestureGeometry(){
 }
 function tableGestureIdentity(target){
   if(document.body.dataset.screen!=="session"||!state.activeSessionId)return null;
+  const disclosure=target.closest?.("#session-table-info > summary,#session-actions-more > summary,#operations-panel > summary");
+  if(disclosure)return JSON.stringify([accountScope(),state.activeSessionId,window.location.pathname,"disclosure",disclosure.parentElement.id]);
   let button=target.closest?.("button");
   // A tap on an active player's text row opens that same player's sheet.
   if(!button)button=target.closest?.("#players-wrap [data-open-player]")?.querySelector(".session-player-open:not([hidden])");
@@ -1679,7 +1684,7 @@ function tableGestureIdentity(target){
         root.querySelector('[name="player_id"]')?.value,root.querySelector('[name="name"]')?.value]:[];
       action=["dialog",root.dataset.dialogInstance,data.sessionSheetAction||button.id,...fields];
     }
-  }else if(button.id==="admin-delete-session-btn"||isSessionMutationControl(button))action=[button.id,data.requestId||""];
+   }else if(["admin-delete-session-btn","session-sync-summary-btn","session-connection-close"].includes(button.id)||isSessionMutationControl(button))action=[button.id,data.requestId||""];
   return action?JSON.stringify([accountScope(),state.activeSessionId,window.location.pathname,...action]):null;
 }
 export function initSessionActions() {
@@ -1711,8 +1716,9 @@ export function initSessionActions() {
     const identity=tableGestureIdentity(event.target);
     const matched=tablePointerGate.click(identity);
     const button=event.target.closest?.("button");
-    const clickThrough=performance.now()<sheetPointerBlockUntil&&button&&
-      (button.id==="modal-confirm-btn"||button.id==="admin-delete-session-btn"||isSessionMutationControl(button));
+    const clickThrough=performance.now()<sheetPointerBlockUntil&&(
+      Boolean(button&&(button.id==="modal-confirm-btn"||button.id==="admin-delete-session-btn"||isSessionMutationControl(button)))||
+      Boolean(event.target.closest?.("#session-table-info > summary,#session-actions-more > summary,#operations-panel > summary")));
     const spatialRepeat=identity!==null&&tableSpatialQuickGuard.isRepeat(tablePhysicalClick(event));
     if(!matched||clickThrough||spatialRepeat){event.preventDefault();event.stopImmediatePropagation();}
     if(!tablePointerGate.hasActive()){

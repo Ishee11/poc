@@ -70,6 +70,7 @@ export function quietActiveTableSync(state, {
   const confirmed=Date.parse(state.sessionLastConfirmedAt||"");
   if(!Number.isFinite(confirmed)||confirmed>now||now-confirmed>45_000)return false;
   const queue=state.outboxSessionStatuses;
-  if(!Array.isArray(queue)||queue.some(row=>row.frozen||row.blockedCount||row.nextAttemptAt))return false;
+  if(!Array.isArray(queue)||queue.some(row=>row.frozen||row.blockedCount||row.nextAttemptAt||
+    (row.sessionId!==state.activeSessionId&&row.pendingCount>0)))return false;
   return true;
 }

@@ -99,11 +99,13 @@ import {
   routeToHome,
   setScreen,
   showNotice,
+  renderTableConnectionPresentation,
 } from "./utils.js";
 
 // Aggregate indicator is deliberately independent of the table's own queue.
 const ru = (r,e) => getLanguage()==="en" ? e : r;
 function renderGlobalSync() {
+  try {
   const bar=document.getElementById("global-sync-bar"), label=document.getElementById("global-sync-status");
   const detail=document.getElementById("global-sync-detail"), review=document.getElementById("global-sync-review"), retry=document.getElementById("global-sync-retry");
   if(!bar||!label||!detail||!review||!retry)return;
@@ -169,7 +171,9 @@ function renderGlobalSync() {
   retry.hidden=!(frozen||blocked||pending||offline||anyTableFrozen||!state.outboxQueueKnown||!tableFresh||state.localRuntimeStatus!=="available") ||
     Boolean(currentReview&&!otherTrouble&&!authBlocked&&!offline&&state.outboxQueueKnown&&state.localRuntimeStatus==="available");
   retry.textContent=authBlocked?ru("Войти","Sign in"):t("sync.retry");
+  } finally {renderTableConnectionPresentation(state);}
 }
+
 async function retryGlobalSync() {
   const scope=accountScope();
   if(!currentScopeUsable())return;
