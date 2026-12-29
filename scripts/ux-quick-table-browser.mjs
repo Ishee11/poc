@@ -601,7 +601,15 @@ try {
   const geometry=()=>evalJS(device,`(async()=>{
     await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
     const nodes=[...document.querySelectorAll('#players-wrap .player-row')];
-    return {rows:nodes.map(e=>{const r=e.getBoundingClientRect();return [r.x,r.y+scrollY,r.width,r.height]}),sync:[...document.querySelectorAll('#global-sync-bar,#session-sync-status,#session-sync-status-detail')].map(e=>[e.id,e.hidden,Math.round(e.getBoundingClientRect().height)])};
+    return {rows:nodes.map(e=>{
+      const r=e.getBoundingClientRect(),css=getComputedStyle(e).transform,m=css==="none"?new DOMMatrix():new DOMMatrix(css);
+      // Existing .clickable-row:hover animates solely its own -1px Y offset.
+      // Assert this exact bound and remove ONLY it; a parent's status-driven
+      // displacement remains fully in the measured document coordinates.
+      if(m.a!==1||m.b!==0||m.c!==0||m.d!==1||m.e!==0||m.f>0||m.f < -1.0001)throw Error("Unexpected row transform "+css);
+      const layoutUnit=n=>Math.round(n*64)/64; // Chromium layout precision
+      return [layoutUnit(r.x),layoutUnit(r.y+scrollY-m.f),layoutUnit(r.width),layoutUnit(r.height)];
+    }),sync:[...document.querySelectorAll('#global-sync-bar,#session-sync-status,#session-sync-status-detail')].map(e=>[e.id,e.hidden,Math.round(e.getBoundingClientRect().height)])};
   })()`);
   const beforeAck=await geometry();let releaseAck;
   holdNextBuyAck=new Promise(resolve=>releaseAck=resolve);
