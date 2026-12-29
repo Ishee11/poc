@@ -3967,3 +3967,210 @@ body[data-screen="blinds"][data-blinds-mode="presentation"] #incompatible-server
     .modal-actions { margin-top: 2px; }
 }
 #blinds-back-icon.is-back-chevron { transform: rotate(180deg); }
+
+/* Table-specific unconfirmed state. The local projection and the last
+   server rejection are separate facts; never style them as one balance. */
+#screen-session .session-toolbar #workspace-game-time-note {
+    grid-column: 1 / -1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: .79rem;
+    margin: 4px 0;
+}
+#screen-session .session-toolbar .session-status-row {
+    grid-column: 1 / -1;
+    min-width: 0;
+    justify-content: flex-start;
+}
+#screen-session .session-toolbar .session-status-row .session-status {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+body[data-screen="session"] .app-brand h1 {
+    max-width: 100%;
+    white-space: normal;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+#screen-session[data-conflict="true"] .session-summary-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+#screen-session[data-conflict="true"] #session-sync-status {
+    order: -4;
+    display: grid;
+    gap: 10px;
+    margin: 0;
+    padding: 12px;
+    border-color: #995c43;
+    border-radius: 12px;
+    background: #211b15;
+    color: #f4e3d6;
+}
+#screen-session[data-conflict="true"] #session-sync-status .sync-status-dot,
+#screen-session[data-conflict="true"] #stat-total-chips-card,
+#screen-session[data-conflict="true"] .session-status-row,
+#screen-session[data-conflict="true"] #session-open-results-btn {
+    display: none !important;
+}
+#screen-session[data-conflict="true"] #session-sync-status-label {
+    color: #ffb09d;
+    font-size: .79rem;
+    font-weight: 700;
+    text-transform: uppercase;
+}
+.session-conflict-comparison h2 {
+    margin: 0 0 7px;
+    line-height: 1.2;
+    font-family: inherit;
+    font-size: 1.18rem;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+.session-conflict-comparison p {
+    margin: 0 0 12px;
+    font-size: .84rem;
+    line-height: 1.35;
+}
+.conflict-reading-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+.conflict-reading {
+    min-width: 0;
+    display: grid;
+    align-content: start;
+    gap: 5px;
+    padding: 10px;
+    background: rgba(15, 20, 17, .7);
+    border: 1px solid #625748;
+    border-radius: 8px;
+    font-size: .82rem;
+}
+.conflict-reading-server { background: #362919; border-color: #986e39; }
+.conflict-reading strong {
+    color: #f4e3d6;
+    font-size: 1.68rem;
+    line-height: 1.12;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+.conflict-reading-server strong { color: #ffd297; }
+.conflict-reading small {
+    color: #c9c1b2;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+}
+#screen-session[data-conflict="true"] #session-sync-status-action {
+    width: 100%;
+    min-height: 44px;
+    margin: 0;
+    background: #efbd78;
+    color: #281b0a;
+    border-color: #efbd78;
+    font-size: .94rem;
+    font-weight: 700;
+}
+#screen-session[data-conflict="true"] #session-read-only-hint { order: -3; }
+#screen-session[data-conflict="true"] #session-conflict-local-label {
+    order: -2;
+    margin: 6px 0 0;
+    font-size: .9rem;
+    color: var(--text);
+}
+#screen-session[data-conflict="true"] .session-toolbar,
+#screen-session[data-conflict="true"] .session-totals-stats,
+#screen-session[data-conflict="true"] .session-config-stats {
+    margin: 0;
+    max-width: 100%;
+}
+#session-conflict-retry { min-height: 44px; }
+#screen-session[data-conflict="true"] #session-money-panel { margin: 0; }
+#poker-conflict-review {
+    width: min(560px, calc(100% - 24px));
+    max-height: calc(100dvh - 24px);
+    color: var(--text);
+    background: #111713;
+    border-color: #4a453a;
+    overflow: hidden;
+    padding: 14px;
+}
+#poker-conflict-review::backdrop { background: rgba(0, 3, 2, .78); }
+#poker-conflict-review .conflict-review-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    flex-shrink: 0;
+}
+#poker-conflict-review #conflict-heading {
+    color: var(--text);
+    font-family: inherit;
+    font-weight: 700;
+    font-size: 1.16rem;
+    overflow-wrap: anywhere;
+}
+#poker-conflict-review button {
+    min-height: 44px;
+    min-width: 44px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+#poker-conflict-review .conflict-review-content {
+    display: grid;
+    gap: 10px;
+    overflow-y: auto;
+    min-height: 0;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
+}
+#poker-conflict-review details {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 0 8px;
+}
+#poker-conflict-review summary {
+    cursor: pointer;
+    min-height: 44px;
+    padding: 10px 0;
+    color: var(--text);
+}
+#poker-conflict-review details p {
+    padding: 4px 0 8px;
+    font-size: .79rem;
+}
+#poker-conflict-review .conflict-review-actions {
+    display: flex;
+    flex-flow: column-reverse;
+    align-items: stretch;
+    flex-shrink: 0;
+    gap: 8px;
+    margin: 0;
+}
+#poker-conflict-review .conflict-review-discard {
+    width: 100%;
+    background: #efbd78;
+    color: #281b0a;
+    border-color: #efbd78;
+    font-weight: 700;
+}
+#screen-session[data-local-finish-pending="true"] #session-open-results-btn,
+#screen-session[data-local-finish-pending="true"] #session-delete-admin-panel,
+#screen-session[data-conflict="true"] #session-delete-admin-panel {
+    display: none !important;
+}
+#session-conflict-local-label {
+    color: var(--text);
+    font-size: .9rem;
+    margin: 8px 0 0;
+}
+#screen-session .session-conflict-comparison h2,
+#screen-session #session-conflict-local-label {
+    color: #f4e3d6;
+    text-transform: none;
+    letter-spacing: 0;
+}
+#screen-session[data-conflict="true"] #session-sync-status #session-conflict-reason { color: #e6cdc0; }

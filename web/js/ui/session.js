@@ -1,7 +1,7 @@
 import { acceptHistoryPage } from "../session-history-view.js";
 import { gameSettlement, formatMinorMoney } from "../game-settlement.js";
 import { playedStartAt, playedFinishAt, playedOperationAt } from "../game-time.js";
-import { openConflictReview } from "../offline-conflicts.js";
+import { isDomainConflict, openConflictReview, rejectedFinishRemaining } from "../offline-conflicts.js";
 import { rememberLocalGame } from "./lobby.js";
 import { lifecycleCommand, newLocalSession, finishLocalSnapshot, acknowledgeLifecycle } from "../local-session-lifecycle.js";
 import {
@@ -348,6 +348,7 @@ function renderSessionSlice() {
 function showSessionRoute(sessionId, replace) {
   renderSessionSlice();
   setScreen("session");
+  renderSessionHeaderTitle();
   if (replace) {
     replaceRoute(routeToSession(sessionId));
   } else {
@@ -585,6 +586,15 @@ export async function loadOperations(sessionId) {
   renderPlayers();
 }
 
+function renderSessionHeaderTitle() {
+  const title = document.querySelector(".app-brand h1");
+  const session = state.session;
+  if (!title || !session) return;
+  title.textContent = document.body.dataset.screen==="results"?t("results.title"):
+    isDomainConflict(currentQueueStatus()) || session.localFinishPending || session.localStartPending ? t("sync.conflictHeader"):
+      session.status === "finished" ? t("session.headerFinished") : t("session.headerActive");
+}
+
 export function renderSession() {
   const session = state.session;
   if (!session) return;
@@ -613,8 +623,8 @@ export function renderSession() {
   const playerActionsHint = document.getElementById("session-player-actions-hint");
   const playerActionSwitch = document.querySelector(".session-action-switch");
   const finishActions = document.getElementById("session-finish-actions");
-  const brandTitle = document.querySelector(".app-brand h1");
   const isActive = session.status === "active";
+  const conflict = isDomainConflict(currentQueueStatus());
 	const canMutate = canMutateCurrentSession();
   const onTable = Number(session.totalChips) || 0;
 
@@ -624,11 +634,7 @@ export function renderSession() {
   if (titleTime) {
     titleTime.textContent = formatSessionTime(playedStartAt(session));
   }
-  if (brandTitle) {
-    brandTitle.textContent = document.body.dataset.screen==="results"?t("results.title"):session.status === "finished"
-      ? (session.localFinishPending?t("notice.finishSavedLocally"):t("session.headerFinished"))
-      : t("session.headerActive");
-  }
+  renderSessionHeaderTitle();
   const hasFinishedAt = session.status === "finished" && Boolean(playedFinishAt(session));
   if (finishedDate) {
     finishedDate.textContent = hasFinishedAt ? formatSessionDate(playedFinishAt(session)) : "";
@@ -652,13 +658,13 @@ export function renderSession() {
     totalMoney.textContent = formatMoney(totalMoneyIn(session), session.currency);
   }
   if (status) {
-    status.innerHTML = `<span>${escapeHtml(session.localFinishPending ? t("notice.finishSavedLocally") : session.localStartPending ? t("sync.pendingRow") : statusLabel(session.status))}</span>`;
-    status.className = `session-status ${session.status}`;
-    status.dataset.pending=session.localStartPending||session.localFinishPending?"true":"false";
+    status.innerHTML = `<span>${escapeHtml(conflict ? t("sync.conflictTitle") : session.localFinishPending ? t("notice.finishSavedLocally") : session.localStartPending ? t("sync.pendingRow") : statusLabel(session.status))}</span>`;
+    status.className = `session-status ${conflict ? "conflict" : session.status}`;
+    status.dataset.pending=!conflict&&(session.localStartPending||session.localFinishPending)?"true":"false";
   }
   const reopenBtn = document.getElementById("admin-reopen-session-btn");
   if (reopenBtn) {
-    const isVisible = state.adminMode && session.status === "finished" && !session.localFinishPending;
+    const isVisible = state.adminMode && session.status === "finished" && !session.localFinishPending && !tableFrozen();
     reopenBtn.hidden = !isVisible;
     reopenBtn.textContent = t("admin.deleteFinish");
   }
@@ -705,12 +711,18 @@ export function renderSessionSyncStatus() {
   const actionButton = document.getElementById("session-sync-status-action");
   if (!indicator || !label || !detail || !actionButton) return;
 
+  const queue = currentQueueStatus();
+  const conflict = isDomainConflict(queue);
+  const localUnavailable = ["frozen", "unavailable"].includes(state.localRuntimeStatus);
+  const replayStatus = queue?.frozen ? (queue.errorKind === "authorization" ? "authorization_blocked" : "domain_blocked")
+    : queue?.pendingCount && queue.nextAttemptAt ? "waiting_for_retry"
+    : queue?.pendingCount ? "syncing" : "idle";
   const status = deriveSyncUIStatus({
     isOnline: navigator.onLine !== false && (state.apiReachable === true || state.sessionDataSource === "server") && state.sessionRefreshStatus !== "failed",
-    localRuntimeStatus: state.localRuntimeStatus,
-    replayStatus: state.sessionReplayStatus,
-    pendingCount: state.sessionPendingCount,
-    blockedCount: state.sessionBlockedCount,
+    localRuntimeStatus: localUnavailable ? "unavailable" : state.localRuntimeStatus,
+    replayStatus,
+    pendingCount: queue?.pendingCount,
+    blockedCount: queue?.blockedCount,
   });
   const translationKeys = {
     [SYNC_UI_STATUSES.ONLINE_FRESH]: "sync.onlineFresh",
@@ -722,8 +734,36 @@ export function renderSessionSyncStatus() {
     [SYNC_UI_STATUSES.DOMAIN_BLOCKED]: "sync.domainBlocked",
     [SYNC_UI_STATUSES.LOCAL_STORAGE_UNAVAILABLE]: "sync.localStorageUnavailable",
   };
-  indicator.dataset.syncStatus = status.kind;
-  label.textContent = t(translationKeys[status.kind], { count: status.pendingCount });
+  const showConflict = conflict && state.session?.id === state.activeSessionId && !localUnavailable;
+  const screen = document.getElementById("screen-session");
+  if (screen) {
+    screen.dataset.conflict = String(showConflict);
+    screen.dataset.localFinishPending = String(Boolean(state.session?.localFinishPending));
+  }
+  const comparison = document.getElementById("session-conflict-comparison");
+  const localLabel = document.getElementById("session-conflict-local-label");
+  const retry = document.getElementById("session-conflict-retry");
+  if (comparison) comparison.hidden = !showConflict;
+  if (localLabel) localLabel.hidden = !conflict && !state.session?.localFinishPending;
+  if (retry) retry.hidden = !showConflict;
+  if (showConflict) {
+    const remaining = rejectedFinishRemaining(queue);
+    document.getElementById("session-conflict-title").textContent = t(remaining !== null || state.session.localFinishPending ? "sync.conflictRejected" : "sync.conflictTitle");
+    document.getElementById("session-conflict-reason").textContent = remaining !== null
+      ? t("sync.conflictRemaining", {chips: formatNumber(remaining)}) : t("sync.unconfirmedTotals");
+    document.getElementById("session-conflict-local-chips").textContent = Number.isSafeInteger(state.session.totalChips) ? formatNumber(state.session.totalChips) : "—";
+    document.getElementById("session-conflict-server-chips").textContent = remaining === null ? "—" : formatNumber(remaining);
+    document.getElementById("session-conflict-server-label").textContent = t(remaining === null ? "sync.conflictServerUnavailable" : "sync.conflictServerChips");
+  }
+
+  const clean = Boolean(queue) && status.kind === SYNC_UI_STATUSES.ONLINE_FRESH;
+  const cached = clean && state.sessionDataSource !== "server";
+  indicator.hidden = clean && !cached;
+  indicator.dataset.syncStatus = cached ? "offline_clean" : queue || localUnavailable ? status.kind : "unknown";
+  label.textContent = showConflict ? t("sync.conflictCount", {count: queue.blockedCount})
+    : cached ? t("sync.savedData")
+    : !queue && !localUnavailable ? t("sync.queueUnchecked")
+    : t(translationKeys[status.kind], { count: status.pendingCount });
 
   const action = status.kind === SYNC_UI_STATUSES.DOMAIN_BLOCKED ? "review" : status.action;
   actionButton.hidden = !action;
@@ -735,14 +775,8 @@ export function renderSessionSyncStatus() {
       : "";
 
   let detailText = "";
-  if (status.kind === SYNC_UI_STATUSES.DOMAIN_BLOCKED && state.sessionReplayError) {
-    const { code, message, details } = state.sessionReplayError;
-    detailText = code
-      ? describeError({ body: { error: code, details } }, t("sync.domainBlocked"))
-      : message || t("sync.domainBlocked");
-  }
-  if (status.kind === SYNC_UI_STATUSES.DOMAIN_BLOCKED)
-    detailText = [t("sync.unconfirmedTotals"), detailText].filter(Boolean).join(" ");
+  if (status.kind === SYNC_UI_STATUSES.DOMAIN_BLOCKED && !showConflict)
+    detailText = t("sync.unconfirmedTotals");
   detail.hidden = !detailText;
   detail.textContent = detailText;
 }
@@ -789,7 +823,7 @@ export function renderOperations(){
     const reversible=ids.has(op.id)&&canMutateCurrentSession()&&state.session?.status==="active"&&["buy_in","cash_out"].includes(op.type)&&!reversed;
     return `<div class="operation-row ${pending?"operation-pending":""}" data-sync-status="${escapeHtml(sync)}"><div class="row-main"><div class="row-title"><span class="operation-type ${escapeHtml(op.type)}">${escapeHtml(operationLabel(op.type))}</span> ${escapeHtml(name)}${reversed?` <span class="muted">(${escapeHtml(t("session.reversed"))})</span>`:""}</div><div class="inline-stats"><span>${escapeHtml(t("session.chips"))}: ${formatNumber(op.chips)}</span><span>${escapeHtml(formatDate(playedOperationAt(op)))}</span></div>${pending?`<span class="operation-sync-label">${escapeHtml(t("sync.pendingRow"))}</span>`:""}</div>${reversible?`<button type="button" class="secondary" data-reverse-operation="${escapeHtml(op.id)}">${escapeHtml(t("common.reverse"))}</button>`:""}</div>`;
   }).join("");
-  const finishLabel=pendingFinish?t("notice.finishSavedLocally"):statusLabel("finished");
+  const finishLabel=pendingFinish?t(isDomainConflict(currentQueueStatus())?"sync.finishLocalBlocked":"notice.finishSavedLocally"):statusLabel("finished");
   const finishRow=finished?`<div class="operation-row ${pendingFinish?"operation-pending":""}"><div class="row-main"><div class="row-title"><span class="operation-type finish">${escapeHtml(operationLabel("finish"))}</span> ${escapeHtml(finishLabel)}</div><div class="inline-stats">${playedFinishAt(state.session)?escapeHtml(formatDate(playedFinishAt(state.session))):"-"}</div></div></div>`:"";
   const more=historyPage?historyPage.hasMore:recent.length>=recentLedgerOperations;
   const historyNote=historyPage?`${display.length} / ${historyPage.total}`:more?t("session.historyWindow",{count:recent.length}):"";
@@ -1165,7 +1199,11 @@ export function renderSettlement() {
 
 function renderResultsSummary() {
   const pending = document.getElementById("results-pending-finish");
-  if (pending) pending.hidden = !state.session?.localFinishPending;
+  if (pending) {
+    const conflict = isDomainConflict(currentQueueStatus());
+    pending.hidden = !state.session?.localFinishPending && !conflict;
+    pending.textContent = t(conflict ? state.session?.localFinishPending ? "sync.finishLocalBlocked" : "sync.conflictTitle" : "notice.finishSavedLocally");
+  }
   const chips = document.getElementById("results-total-chips");
   const buyIn = document.getElementById("results-total-buy-in");
   const cashOut = document.getElementById("results-total-cash-out");
@@ -1419,15 +1457,16 @@ export function initSessionActions() {
     const button = event.target.closest("button");
     if (!button) return;
 
-    if (button.id === "session-sync-status-action") {
+    if (button.id === "session-sync-status-action" || button.id === "session-conflict-retry") {
       const action = button.dataset.syncAction;
       if (action === "review") {
         if (!currentScopeUsable()) return;
         const scope = accountScope(), client = scopedClient(scope);
-        const diagnostic = await client.readReplayDiagnostics();
+        const currentSessionId = state.activeSessionId;
+        const diagnostic = await client.readReplayDiagnostics(currentSessionId);
         const sessionId = diagnostic?.sessionId;
-        if (!sessionId || !currentScopeUsable() || scope !== accountScope()) return;
-        if (state.activeSessionId !== sessionId && !(await openSession(sessionId))) return;
+        if (!sessionId || diagnostic.errorKind !== "domain" || !currentScopeUsable() || scope !== accountScope() ||
+            sessionId !== currentSessionId || state.activeSessionId !== sessionId) return;
         const isCurrent = () => currentScopeUsable() && scope === accountScope() && state.activeSessionId === sessionId;
         if (!isCurrent()) return;
         try {
