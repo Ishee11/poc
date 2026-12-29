@@ -1,5 +1,7 @@
 #!/usr/bin/python3 -I
 """Root-owned, phase-limited release handler for the standalone Poker host. Python >=3.11."""
+import base64
+import binascii
 import copy
 import dataclasses
 import email.utils
@@ -348,7 +350,6 @@ def select_dev_verified(root, tree):
 
 
 GITHUB_API = "https://api.github.com/repos/Ishee11/poc"
-GITHUB_RAW = "https://raw.githubusercontent.com/Ishee11/poc"
 
 
 SOURCE_ATTEMPTS = 3
@@ -356,6 +357,9 @@ SOURCE_TIMEOUT = 18
 SOURCE_CALL_BUDGET = 60
 SOURCE_CHAIN_BUDGET = 180
 MAX_RETRY_AFTER = 10
+SOURCE_ASSET_MAX = 3*1024*1024
+# Preserve the previous decoded-file cap, plus bounded base64/JSON overhead.
+SOURCE_BLOB_RESPONSE_MAX = 5*1024*1024
 
 
 def retry_after(value):
@@ -381,8 +385,7 @@ def get_official(url, maximum=3*1024*1024, deadline=None):
     # Fixed destinations only; no token, no arbitrary origin, no redirect, TLS
     # verification, bounded retries/response size. All output is intentionally static.
     parsed = urllib.parse.urlsplit(url)
-    allowed = (parsed.netloc == "api.github.com" and parsed.path.startswith("/repos/Ishee11/poc/")) or (
-               parsed.netloc == "raw.githubusercontent.com" and parsed.path.startswith("/Ishee11/poc/"))
+    allowed = parsed.netloc == "api.github.com" and parsed.path.startswith("/repos/Ishee11/poc/")
     need(parsed.scheme == "https" and allowed and not parsed.fragment, "invalid source verification origin")
     end = min(deadline if deadline is not None else float("inf"), time.monotonic()+SOURCE_CALL_BUDGET)
     for attempt in range(SOURCE_ATTEMPTS):
@@ -434,6 +437,35 @@ def current_head(phase, sha, tree, deadline=None):
     return branch
 
 
+def verify_source_blob(entry, want, deadline):
+    # Resolve only the immutable blob named by the trusted commit's tree.
+    oid, size = entry.get("sha"), entry.get("size")
+    need(entry.get("type") == "blob" and isinstance(oid, str) and re.fullmatch(OID, oid) and
+         type(size) is int and 0 <= size <= SOURCE_ASSET_MAX, "source asset tree entry invalid")
+    body = get_official(GITHUB_API+"/git/blobs/"+oid, maximum=SOURCE_BLOB_RESPONSE_MAX, deadline=deadline)
+    try:
+        blob = json.loads(body)
+    except ValueError:
+        raise Refused("source blob response invalid") from None
+    need(isinstance(blob, dict) and blob.get("sha") == oid and blob.get("encoding") == "base64" and
+         blob.get("truncated", False) is False and type(blob.get("size")) is int and blob.get("size") == size and
+         isinstance(blob.get("content"), str), "source blob response invalid")
+    # GitHub wraps base64 with line breaks; strip only LF and CRLF, never other
+    # whitespace, invalid alphabet, or noncanonical padding. Check length both
+    # before and after decoding to reject truncated/oversized content.
+    encoded = blob["content"].replace("\r\n", "\n").replace("\n", "")
+    need(len(encoded) == 4*((size+2)//3), "source blob encoded length mismatch")
+    try:
+        content = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        raise Refused("source blob encoding invalid") from None
+    need(len(content) == size and base64.b64encode(content).decode("ascii") == encoded,
+         "source blob length or encoding mismatch")
+    git_oid = hashlib.sha1(f"blob {len(content)}\0".encode()+content).hexdigest()  # Git object ID, not a credential.
+    need(git_oid == oid and hashlib.sha256(content).hexdigest() == want,
+         "image assets disagree with official commit")
+
+
 def source_proof(phase, sha, tree, image_assets, approved):
     deadline = time.monotonic()+SOURCE_CHAIN_BUDGET
     branch = current_head(phase, sha, tree, deadline)
@@ -442,11 +474,9 @@ def source_proof(phase, sha, tree, image_assets, approved):
     expected = paths.get("internal/infra/postgres/migrations", {})
     need(tree_doc["sha"] == tree and not tree_doc["truncated"] and expected.get("type") == "tree"
          and expected.get("sha") in approved, "actual migration tree was not approved")
+    need(len(image_assets) == 2, "image asset fingerprints missing")
     for path, want in zip(("web/index.html","web/sw.js"), image_assets):
-        content = get_official(GITHUB_RAW+"/"+sha+"/"+path, deadline=deadline)
-        blob = hashlib.sha1(f"blob {len(content)}\0".encode()+content).hexdigest()  # Git object ID, not a credential.
-        need(paths[path]["type"] == "blob" and paths[path]["sha"] == blob and
-             hashlib.sha256(content).hexdigest() == want, "image assets disagree with official commit")
+        verify_source_blob(paths.get(path, {}), want, deadline)
     q = urllib.parse.urlencode({"branch":branch, "head_sha":sha, "event":"push", "per_page":5})
     runs = json.loads(get_official(GITHUB_API+"/actions/workflows/ci.yml/runs?"+q, deadline=deadline))["workflow_runs"]
     runs = [i for i in runs if i["event"] == "push" and i["head_sha"] == sha and i["head_branch"] == branch

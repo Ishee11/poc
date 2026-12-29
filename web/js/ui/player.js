@@ -1,4 +1,5 @@
 import { gameSettlement,formatMinorMoney } from "../game-settlement.js";
+import {readBuyInNominal,quickBuyGuard,quickBuyKey} from "../session-workflow.js";
 import { playedStartAt } from "../game-time.js";
 import { accountScope, gameWritesSupported, hasOfflineGrant } from "../offline-identity.js";
 import { readViewCache, readViewCacheEntry, writeViewCache, deleteViewCache, currentScopeUsable } from "../scoped-local-db.js";
@@ -446,21 +447,23 @@ function createSessionPlayerRow(id) {
   row.setAttribute("role", "button");
   row.innerHTML = `
     <div class="row-main">
-      <div class="row-title player-name-line"><span data-player-name></span><span data-player-rank hidden></span><span data-player-status></span></div>
-      <div class="inline-stats">
-        <span class="session-roster-amount"><span class="session-roster-amount-label" data-player-buy-in-label></span> <span data-player-buy-in></span></span>
-        <span class="session-roster-amount"><span class="session-roster-amount-label" data-player-cash-out-label></span> <span data-player-cash-out></span></span>
-        <span data-player-profit></span><span data-player-pending hidden></span>
+      <div class="session-player-fields">
+        <span class="row-title player-name-line">
+          <span data-player-name></span><span class="session-player-chevron" aria-hidden="true">›</span><span data-player-rank hidden></span><span data-player-status></span>
+        </span>
+        <span class="inline-stats">
+          <span class="session-roster-amount"><span class="session-roster-amount-label" data-player-buy-in-label></span> <span data-player-buy-in></span></span>
+          <span class="session-roster-amount"><span class="session-roster-amount-label" data-player-cash-out-label></span> <span data-player-cash-out></span></span>
+          <span data-player-profit></span><span data-player-pending hidden></span>
+        </span>
       </div>
     </div>
-    <button type="button" class="rebuy-action row-action" hidden></button>
-    <button type="button" class="cash-out-action row-action" hidden></button>
+    <button type="button" class="session-player-primary rebuy-action row-action" hidden></button>
   `;
-  const rebuy = row.querySelector(".rebuy-action");
-  const cashOut = row.querySelector(".cash-out-action");
-  rebuy.dataset.sessionRebuyPlayer = id;
-  cashOut.dataset.sessionCashOutPlayer = id;
-  return { row, rebuy, cashOut, rankMarkup: "",
+  const primary = row.querySelector(".session-player-primary");
+  const open = row.querySelector(".session-player-fields");
+  primary.dataset.sessionQuickBuyPlayer = id;
+  return { row, primary, open, rankMarkup: "",
     name: row.querySelector("[data-player-name]"),
     rank: row.querySelector("[data-player-rank]"),
     buyInLabel: row.querySelector("[data-player-buy-in-label]"),
@@ -477,10 +480,23 @@ function updateText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
-function updateSessionPlayerRow(view, player, actionMode, settlement, pendingCount) {
+function updateSessionPlayerRow(view, player, mutable, nominal, settlement, pendingCount) {
   const profit = settlement.balances.get(playerId(player));
   view.row.className = `player-row clickable-row ${player.in_game ? "is-in-game" : "is-settled"}`;
-  updateText(view.name, getPlayerName(player));
+  const name=getPlayerName(player);
+  updateText(view.name,name);
+  if(mutable!==view.open.matches("button")){
+    const content=document.createElement(mutable?"button":"div");
+    content.className="session-player-fields"+(mutable?" session-player-open":"");
+    if(mutable){content.type="button";content.dataset.sessionOpenPlayer=playerId(player);}
+    content.append(...view.open.childNodes);
+    view.open.replaceWith(content);view.open=content;
+  }
+  view.open.hidden=false;
+  if(mutable){
+    view.open.setAttribute("aria-label",t("session.playerActionsTitle",{name}));
+    view.row.removeAttribute("role");view.row.removeAttribute("tabindex");
+  } else {view.row.setAttribute("role","button");view.row.tabIndex=0;}
   const rankMarkup = renderPlayerRankBadge(player.rank);
   if (view.rankMarkup !== rankMarkup) {
     view.rank.innerHTML = rankMarkup;
@@ -498,12 +514,18 @@ function updateSessionPlayerRow(view, player, actionMode, settlement, pendingCou
   updateText(view.pending,pendingCount?t("sync.playerPending",{count:pendingCount}):"");
   updateText(view.status, t(player.in_game ? "common.inGame" : "common.settled"));
   view.status.className = `player-status ${player.in_game ? "in-game" : "settled"}`;
-  view.rebuy.hidden = actionMode !== "rebuy";
-  view.cashOut.hidden = actionMode !== "cash-out" || !player.in_game || Number(state.session.totalChips) <= 0;
-  updateText(view.rebuy, t("session.buyIn"));
-  updateText(view.cashOut, t("session.cashOut"));
-  view.rebuy.setAttribute("aria-label",t("session.playerActionLabel",{name:getPlayerName(player),action:t("session.buyIn")}));
-  view.cashOut.setAttribute("aria-label",t("session.playerActionLabel",{name:getPlayerName(player),action:t("session.cashOut")}));
+  view.primary.hidden=!mutable;
+  view.primary.dataset.buyAmount=nominal??"";
+  view.primary.dataset.inGame=String(Boolean(player.in_game));
+  const feedback=nominal&&quickBuyGuard.status(quickBuyKey(accountScope(),state.activeSessionId,playerId(player),nominal));
+  view.primary.disabled=Boolean(feedback);
+  view.primary.setAttribute("aria-busy",feedback==="saving"?"true":"false");
+  const label=feedback==="saved"?t("session.quickBuySaved"):feedback==="saving"?"…":
+    !player.in_game?t("session.rejoinPlayer"):nominal?`+${formatNumber(nominal)}`:t("session.quickBuyUnset");
+  updateText(view.primary,label);
+  view.primary.setAttribute("aria-label",!player.in_game?t("session.rejoinPlayer")+
+    " · "+name:nominal?t("session.quickBuyLabel",{name,amount:formatNumber(nominal)}):
+    t("session.quickBuyUnset")+" · "+name);
 }
 
 export function renderPlayers() {
@@ -520,9 +542,8 @@ export function renderPlayers() {
     wrap.replaceChildren();
   }
 
-  const actionMode = state.session?.status === "active" && canMutateCurrentSession()
-    ? state.sessionPlayerActionMode || "rebuy"
-    : null;
+  const mutable=state.session?.status==="active" && canMutateCurrentSession();
+  const nominal=readBuyInNominal(accountScope(),state.activeSessionId);
   const roster = state.players.filter(player=>playerId(player)),byId=new Map(roster.map(p=>[playerId(p),p]));
   list.order=list.order.filter(id=>byId.has(id));
   for(const player of roster)if(!list.order.includes(playerId(player)))list.order.push(playerId(player));
@@ -539,7 +560,7 @@ export function renderPlayers() {
   for (const player of players) {
     const id = playerId(player);
     if (!list.rows.has(id)) list.rows.set(id, createSessionPlayerRow(id));
-    updateSessionPlayerRow(list.rows.get(id),player,actionMode,settlement,playerPending.get(id)||0);
+    updateSessionPlayerRow(list.rows.get(id),player,mutable,nominal,settlement,playerPending.get(id)||0);
   }
   if (!orderChanged) {
     list.dirtyOrder = false;
@@ -561,8 +582,8 @@ export function renderPlayers() {
     // Removed players must not keep an actionable button while a reorder is deferred.
     for (const [id, view] of list.rows) {
       if (!desiredSet.has(id)) {
-        view.rebuy.hidden = true;
-        view.cashOut.hidden = true;
+        view.primary.hidden = true;
+        view.open.hidden = true;
       }
     }
     list.dirtyOrder = true;
@@ -916,6 +937,8 @@ function bindOpenPlayerButtons(container) {
     const row = event.target.closest("[data-open-player]");
     if (!row) return;
     if (event.target.closest("button")) return;
+    const actions=row.querySelector(".session-player-open:not([hidden])");
+    if(actions){actions.click();return;}
     const playerId = row.getAttribute("data-open-player");
     if (!playerId) return;
     await loadPlayerDetail(playerId);

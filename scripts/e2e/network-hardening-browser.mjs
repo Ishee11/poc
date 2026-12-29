@@ -114,9 +114,11 @@ async function click(selector, tab = page) {
   await until(tab, `!!document.querySelector(${JSON.stringify(selector)})`);
   await tab.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
 }
-const rebuySelector = '[data-session-rebuy-player="fixture-player"]';
+const rebuySelector = '[data-session-open-player="fixture-player"]';
+const otherBuySelector = '[data-session-sheet-action="other"]';
 async function prepareRebuy(chips, tab = page) {
   await click(rebuySelector,tab);
+  await click(otherBuySelector,tab);
   await until(tab,"!!document.querySelector('#modal-form [name=chips]')");
   await tab.evaluate(`(()=>{const el=document.querySelector('[name="chips"]');el.value='${Number(chips)}';
     el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))})()`);
@@ -349,7 +351,9 @@ try {
     for(let i=0;i<${count};i++){
       const before=s.session.totalChips;
       document.querySelector(${JSON.stringify(rebuySelector)}).click();
-      await until(()=>document.querySelector('#modal-form'));
+      await until(()=>document.querySelector(${JSON.stringify(otherBuySelector)}));
+      document.querySelector(${JSON.stringify(otherBuySelector)}).click();
+      await until(()=>document.querySelector('#modal-form [name=chips]'));
       const el=document.querySelector('[name="chips"]');el.value='10';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));
       const button=document.querySelector('#modal-confirm-btn'),started=performance.now();
       button.click();button.click();

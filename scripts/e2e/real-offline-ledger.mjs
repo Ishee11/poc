@@ -26,7 +26,7 @@ try {
  await click('#session-add-player-btn');await modal({player_id:'__new__',name:'Fixture Offline Player',chips:'1000'});
  await until("(async()=>{const s="+stateExpr+";return s.session?.totalChips===1000})()");
  s=await getState();let pid=s.players.find(x=>x.player_name==='Fixture Offline Player').player_id;
- await click('#session-action-mode-cash-out');await click("[data-session-cash-out-player='"+pid+"']");await modal({chips:'1000'});
+ await click("[data-session-open-player='"+pid+"']");await click('[data-session-sheet-action="cashout"]');await modal({chips:'1000'});
  await until("(async()=>{const s="+stateExpr+";return s.session?.totalChips===0})()");
  await click('#finish-session-btn');await modal({});
  await until("(async()=>{const s="+stateExpr+";return s.session?.status==='finished'&&s.sessionPendingCount===5})()");
