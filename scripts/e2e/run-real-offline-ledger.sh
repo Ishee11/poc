@@ -10,10 +10,21 @@ umask 077
 name="logos-poker-fullstack-$(basename "$run")"
 db="$name-db"; app="$name-app"; browser=""
 cleanup() {
+  local result=$?
+  set +e
   test -z "$browser" || kill "$browser" 2>/dev/null || :
   test -z "$browser" || wait "$browser" 2>/dev/null || :
   podman stop -t 3 "$app" "$db" >/dev/null 2>&1 || :
-  rm -rf -- "$run"
+  # Chromium children can finish writing profile metadata just after the
+  # browser parent exits. Retry removal; preserve the actual test result.
+  for ((n=0;n<20;n++)); do
+    rm -rf -- "$run" 2>/dev/null && [[ ! -e "$run" ]] && break
+    sleep .2
+  done
+  if [[ -e "$run" ]]; then
+    echo "Warning: temporary fixture profile cleanup did not finish: $run" >&2
+  fi
+  exit "$result"
 }
 trap cleanup EXIT
 trap 'exit 130' INT

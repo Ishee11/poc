@@ -7,11 +7,22 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 run="$(mktemp -d "${TMPDIR:-/tmp}/poker-ledger-e2e.XXXXXXXX")"
 server= browser=
 cleanup() {
+  local result=$?
+  set +e
   test -z "$browser" || kill "$browser" 2>/dev/null || :
   test -z "$server" || kill "$server" 2>/dev/null || :
   test -z "$browser" || wait "$browser" 2>/dev/null || :
   test -z "$server" || wait "$server" 2>/dev/null || :
-  rm -rf -- "$run"
+  # Chromium children can finish writing profile metadata just after the
+  # browser parent exits. Retry removal; preserve the actual test result.
+  for ((n=0;n<20;n++)); do
+    rm -rf -- "$run" 2>/dev/null && [[ ! -e "$run" ]] && break
+    sleep .2
+  done
+  if [[ -e "$run" ]]; then
+    echo "Warning: temporary fixture profile cleanup did not finish: $run" >&2
+  fi
+  exit "$result"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
