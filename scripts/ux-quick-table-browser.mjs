@@ -372,7 +372,19 @@ async function compactTableScenario(count,width,height){
     await assertTargets(t,[nominalAction,addAction,deleteAction]);
     await pressKey(t,"Escape");await until(t,`!${menuOpen}`,"Escape closes table menu");
     assert.equal(await evalJS(t,`document.activeElement===document.querySelector(${JSON.stringify(menuTrigger)})`),true);
-    await openTableMenu(t);await tap(t,'.session-active-roster-heading');await until(t,`!${menuOpen}`,"outside tap closes table menu");
+    // Opening the disclosure is popup-only: it must not shift the underlying
+    // table/row actions, especially while another finger is about to tap.
+    const menuPoint=await point(t,menuTrigger);
+    const geometry=()=>evalJS(t,`(async()=>{
+      await document.fonts.ready;await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
+      return [document.querySelector('.session-quick-actions'),document.querySelector('.session-players-panel'),...document.querySelectorAll('#players-wrap .player-row')].map(e=>{const r=e.getBoundingClientRect();return [r.x,r.y+scrollY,r.width,r.height]});
+    })()`);
+    const closedGeometry=await geometry();
+    await touch(t,menuPoint);await until(t,menuOpen,"touch opens actions");
+    const expandedGeometry=await geometry();
+    assert.deepEqual(expandedGeometry,closedGeometry,"opening menu shifted the roster (previous/current): "+JSON.stringify([closedGeometry,expandedGeometry]));
+    await tap(t,'.session-active-roster-heading');await until(t,`!${menuOpen}`,"outside tap closes table menu");
+    assert.deepEqual(await geometry(),closedGeometry,"closing menu shifted roster");
     await noMutationSince(t,0,0);
     // Add and set nominal remain accessible, including an empty table. Opening
     // and cancellation are previews only; no direct/queued operations.
@@ -423,7 +435,18 @@ async function compactTableScenario(count,width,height){
       if(await visible(t,deleteAction)&&!await evalJS(t,`document.querySelector(${JSON.stringify(deleteAction)}).disabled`)){
         await selectTableAction(t,deleteAction);await delay(450);assert.equal(await evalJS(t,modalOpen),false,"offline delete confirmation must not allow deletion");
       } else await pressKey(t,"Escape");
-      await selectTableAction(t,addAction);await waitVisible(t,'#modal-form select[name="player_id"]');await closeDialog(t);
+      await selectTableAction(t,addAction);await waitVisible(t,'#modal-form select[name="player_id"]');
+      // A real preceding offline admin warning must not cover the modal's
+      // cancellation control, even on a shorter available keyboard viewport.
+      if(await visible(t,"#page-notice")){
+        const separated=()=>evalJS(t,`(()=>{const n=document.querySelector('#page-notice').getBoundingClientRect(),c=document.querySelector('#modal-cancel-btn').getBoundingClientRect();return n.bottom<=c.top||n.top>=c.bottom||n.right<=c.left||n.left>=c.right})()`);
+        assert.equal(await separated(),true,"notice overlaps Cancel");
+        await cdp("Emulation.setDeviceMetricsOverride",{width:390,height:410,deviceScaleFactor:1,mobile:true,screenWidth:390,screenHeight:844},t);
+        await evalJS(t,'new Promise(requestAnimationFrame).then(()=>new Promise(requestAnimationFrame))');
+        assert.equal(await separated(),true,"notice overlaps Cancel on keyboard-sized viewport");
+        await closeDialog(t);
+        await cdp("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true,screenWidth:390,screenHeight:844},t);
+      }else await closeDialog(t);
       await noMutationSince(t,0,0);
       await setOffline(t,false);await evalJS(t,'window.dispatchEvent(new Event("online"))');
       await until(t,'document.querySelector("#global-sync-bar").hidden',"reconnected quiet table");
