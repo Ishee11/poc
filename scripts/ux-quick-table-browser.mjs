@@ -14,15 +14,21 @@ import { setTimeout as delay } from "node:timers/promises";
 const web=fileURLToPath(new URL("../web/", import.meta.url));
 const id="table-quick-qa";
 const owner="synthetic-quick-qa";
-const names=["Алексей","Борис","Владимир","Геннадий","Дмитрий","Евгений","Константин Александрович"];
-const roster=names.map((name,i)=>({player_id:"fixture-player-"+i,name,player_name:name}));
-const [a,b,c,d]=roster;
+const names=["Алексей","Борис","Владимир","Геннадий","Дмитрий","Евгений","Константин Александрович","Иван","Лев","Михаил","Николай","Олег"];
+const catalog=names.map((name,i)=>({player_id:"fixture-player-"+i,name,player_name:name}));
+let roster=catalog.slice(0,7);
+const [a,b,c,d]=catalog;
 const openingAmount=1000, nominal=750;
-let finishedAt=null, finished=false, eventCount=0, lostAck=false, authEnabled=true;
+let finishedAt=null, finished=false, eventCount=0, lostAck=false, authEnabled=true, role="user", deleted=false;
 const epoch=Date.parse("2026-01-01T10:00:00Z");
 const nextTime=()=>new Date(epoch+(++eventCount)*1000).toISOString();
 const ops=roster.map((p,i)=>({id:"initial-"+i,type:"buy_in",player_id:p.player_id,chips:openingAmount,created_at:nextTime()})).reverse();
-const seen=new Map(), committed=[], attempts=[], fixtureErrors=[];
+const seen=new Map(), committed=[], attempts=[], fixtureErrors=[], adminAttempts=[];
+function resetFixture(count,accountRole="user"){
+  roster=catalog.slice(0,count);role=accountRole;deleted=false;finished=false;finishedAt=null;
+  ops.splice(0,ops.length,...roster.map((p,i)=>({id:"initial-"+i,type:"buy_in",player_id:p.player_id,chips:openingAmount,created_at:nextTime()})).reverse());
+  seen.clear();committed.length=0;attempts.length=0;adminAttempts.length=0;
+}
 const streams=new Set();
 function rows(){
   const reversed=new Set(ops.filter(o=>o.type==="reversal").map(o=>o.reference_id));
@@ -62,6 +68,11 @@ const server=createServer(async(req,res)=>{
     try{
       for await(const chunk of req) data+=chunk;
       const body=JSON.parse(data);
+      if(path==="/admin/session"&&req.method==="DELETE"){
+        adminAttempts.push({path,method:req.method,sessionId:u.searchParams.get("session_id"),body});
+        assert.equal(role,"admin");assert.equal(u.searchParams.get("session_id"),id);assert.ok(body.request_id);
+        deleted=true;res.writeHead(204);return res.end();
+      }
       attempts.push({path,body});
       assertMutation(path,body,u.searchParams,req.headers);
       if(seen.has(body.request_id)){
@@ -99,7 +110,7 @@ const server=createServer(async(req,res)=>{
     }catch(error){fixtureErrors.push(String(error));return json({error:"fixture_failure"},500);}
   }
   if(path==="/auth/config") return json({enabled:authEnabled,offline_first_version:1,offline_timestamp_version:1});
-  if(path==="/auth/me") return json({user:{id:owner,role:"user"}});
+  if(path==="/auth/me") return json({user:{id:owner,role}});
   if(path==="/account") return json({player:a,onboarding_required:false});
   if(path==="/sessions/events"){
     res.writeHead(200,{"content-type":"text/event-stream","cache-control":"no-store"});
@@ -108,7 +119,7 @@ const server=createServer(async(req,res)=>{
   }
   if(path==="/push/config") return json({enabled:false});
   if(path==="/sessions/ledger") return json({session:session(),players:rows(),operations:ops});
-  if(path==="/sessions") return json(u.searchParams.has("session_id")?session():[session()]);
+  if(path==="/sessions") return json(u.searchParams.has("session_id")?session():deleted?[]:[session()]);
   if(path==="/sessions/players") return json(rows());
   if(path==="/sessions/operations") return json(ops);
   if(path==="/sessions/history"){
@@ -116,10 +127,10 @@ const server=createServer(async(req,res)=>{
     const revision=String(eventCount),page=ops.slice(offset,offset+limit);
     return json({operations:page,total:ops.length,has_more:offset+page.length<ops.length,revision});
   }
-  if(path==="/players") return json(roster);
+  if(path==="/players") return json(catalog);
   if(path==="/stats/sessions") return json([session()]);
   if(path==="/stats/players") return json(rows());
-  if(path==="/account/players/available") return json({players:roster});
+  if(path==="/account/players/available") return json({players:catalog});
   if(path.startsWith("/stats/")||path.startsWith("/players/")||path.startsWith("/account/")) return json([]);
   if(path==="/blinds-clock") return json({status:"idle",levels:[],remaining_seconds:0,current_level_index:-1});
   if(["/expenses","/sessions/settlement-transfers"].includes(path))return json([]);
@@ -217,15 +228,33 @@ const sheetAction=kind=>`[data-session-sheet-action="${kind}"]`;
 const confirm="#modal-confirm-btn", cancel="#modal-cancel-btn", amount='#modal-form input[name="chips"]';
 const modalOpen='!document.querySelector("#modal-root").hidden';
 const stateIs=(t,condition,label)=>until(t,`(async()=>{const {state:s}=await import("/static/js/state.js");return (${condition})})()`,label);
-const testVisible=sel=>`(()=>{const e=document.querySelector(${JSON.stringify(sel)});return !!e && !e.closest('[hidden]') && e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0})()`;
+const testVisible=sel=>`(()=>{const e=document.querySelector(${JSON.stringify(sel)});if(!e||e.closest('[hidden]'))return false;
+  for(let n=e;n;n=n.parentElement){if(n.matches('details:not([open])')&&!n.querySelector(':scope > summary')?.contains(e))return false;}
+  const r=e.getBoundingClientRect();return e.checkVisibility({visibilityProperty:true,contentVisibilityAuto:true})&&r.width>0&&r.height>0})()`;
 const visible=(t,sel)=>evalJS(t,testVisible(sel));
 const waitVisible=(t,sel,label)=>until(t,testVisible(sel),label||sel);
-async function noMutationSince(t,attemptsBefore,ledgerBefore){
+const menu="#session-actions-more",menuTrigger=menu+" > summary",nominalAction="#session-buy-in-default-btn",addAction="#session-add-player-btn",deleteAction="#admin-delete-session-btn";
+const menuOpen=`document.querySelector(${JSON.stringify(menu)}).open`;
+async function openTableMenu(t){
+  if(!await evalJS(t,menuOpen))await tap(t,menuTrigger);
+  await until(t,menuOpen,"table actions expanded");
+}
+async function selectTableAction(t,selector){
+  await openTableMenu(t);await waitVisible(t,selector);await tap(t,selector);
+  await until(t,`!${menuOpen}`,"table actions collapsed after selection");
+}
+async function pressKey(t,key){
+  const props={key,code:key,windowsVirtualKeyCode:key==="Escape"?27:13};
+  await cdp("Input.dispatchKeyEvent",{type:"keyDown",...props,...(key==="Enter"?{text:"\r",unmodifiedText:"\r"}:{})},t);
+  await cdp("Input.dispatchKeyEvent",{type:"keyUp",...props},t);
+}
+async function noMutationSince(t,attemptsBefore,ledgerBefore,adminBefore=0){
   // Let any queued click/commit microtasks and frame work settle, without
   // testing the network endpoint by bypassing the actual controls.
   await delay(450);
   assert.equal(attempts.length,attemptsBefore,"preview or invalid action sent a write: "+JSON.stringify(attempts.slice(attemptsBefore)));
   assert.equal(committed.length,ledgerBefore,"preview or invalid action changed server ledger");
+  assert.equal(adminAttempts.length,adminBefore,"preview/cancel made an administrative mutation");
   assert.equal((await journal(t)).length,0,"preview or invalid action queued a durable command");
 }
 async function setAmount(t,value){
@@ -307,7 +336,119 @@ async function observeDurableBatch(t){
 async function readBatch(t){
   return evalJS(t,`(()=>{const probe=window.__quickQaTransactions;const result=probe.committed;probe.restore();return result})()`);
 }
+// The screenshot complaint concerned the always-visible clutter, not loss of
+// capabilities. Re-enter fresh 0/1/12-player tables through the actual PWA
+// session route, with isolated storage per scenario and admin privileges only
+// in these synthetic fixtures. Exercise hidden actions via the visible menu.
+async function compactTableScenario(count,width,height){
+  resetFixture(count,"admin");
+  const {browserContextId}=await cdp("Target.createBrowserContext",{});
+  try{
+    const t=await tab(width,height,browserContextId),total=count*openingAmount;
+    await stateIs(t,`s.session?.id===${JSON.stringify(id)} && s.players.length===${count} && s.session.totalChips===${total} && s.adminMode && s.replayIdentityVerified && s.localRuntimeStatus==="available"`,"verified compact fixture");
+    await until(t,'!!navigator.serviceWorker.controller && document.querySelector("#global-sync-bar").hidden',"quiet healthy fixture");
+    assert.equal(await evalJS(t,`document.documentElement.scrollWidth<=innerWidth+1&&document.querySelectorAll('#players-wrap .player-row').length===${count}`),true);
+    assert.equal(await evalJS(t,'document.querySelector("#active-roster-count").textContent'),String(count));
+    assert.equal(await evalJS(t,menuOpen),false);
+    await assertTargets(t,[menuTrigger]);
+    assert.match(await evalJS(t,`document.querySelector(${JSON.stringify(menuTrigger)}).getAttribute('aria-label')||''`),/действ|меню|actions|menu/i);
+    for(const selector of [nominalAction,addAction,deleteAction,"#finish-session-hint","#session-last-record"])
+      assert.equal(await visible(t,selector),false,`${selector} must not occupy the normal table`);
+    assert.equal(await visible(t,"#finish-session-btn"),true,"finish remains discoverable");
+    assert.equal(await evalJS(t,'document.querySelector("#operations-panel").open'),false,"journal remains collapsed on phone");
+    assert.equal(await evalJS(t,'document.querySelector("#session-operations-count").textContent'),String(count));
+    if(count)await assertTargets(t,[quick(a),player(a)]);
+    // Keyboard and trusted touch both expose the native disclosure, and Escape
+    // returns focus to its named trigger rather than keeping focus hidden.
+    await evalJS(t,`document.querySelector(${JSON.stringify(menuTrigger)}).focus({preventScroll:true})`);
+    await pressKey(t,"Enter");await until(t,menuOpen,"keyboard expands table menu");
+    for(const action of [nominalAction,addAction,deleteAction])await waitVisible(t,action);
+    await assertTargets(t,[nominalAction,addAction,deleteAction]);
+    await pressKey(t,"Escape");await until(t,`!${menuOpen}`,"Escape closes table menu");
+    assert.equal(await evalJS(t,`document.activeElement===document.querySelector(${JSON.stringify(menuTrigger)})`),true);
+    await openTableMenu(t);await tap(t,'.session-active-roster-heading');await until(t,`!${menuOpen}`,"outside tap closes table menu");
+    await noMutationSince(t,0,0);
+    // Add and set nominal remain accessible, including an empty table. Opening
+    // and cancellation are previews only; no direct/queued operations.
+    await selectTableAction(t,addAction);await waitVisible(t,'#modal-form select[name="player_id"]');
+    await closeDialog(t);await noMutationSince(t,0,0);
+    await selectTableAction(t,nominalAction);await waitVisible(t,amount);
+    await setAmount(t,nominal);await tap(t,confirm);await until(t,`!${modalOpen}`,"nominal saved");
+    await noMutationSince(t,0,0);
+    if(count)assert.match(await evalJS(t,`document.querySelector(${JSON.stringify(quick(a))}).textContent`),/750/);
+    assert.equal(await visible(t,"#finish-session-hint"),false,"nominal configuration did not expose a blocker");
+    await tap(t,"#finish-session-btn");await until(t,modalOpen,"finish review on demand");
+    assert.ok(await visible(t,".session-finish-review"));
+    if(count){
+      const description=await evalJS(t,'document.querySelector("#modal-description").textContent');
+      assert.match(description,/Сначала выведите оставшиеся фишки|First record the rest of the chips/i);
+      assert.ok(description.replace(/[^0-9]/g,"").includes(String(total)),"actual remaining chips in review");
+      assert.equal(await visible(t,confirm),false,"nonzero balance must not expose a finish confirmation");
+    }else{
+      await waitVisible(t,confirm,"zero balance may explicitly confirm finish");
+      assert.equal(await evalJS(t,`document.querySelector(${JSON.stringify(confirm)}).disabled`),false);
+    }
+    await closeDialog(t);await noMutationSince(t,0,0);
+    assert.equal(await visible(t,"#finish-session-hint"),false,"cancelled review does not leave a permanent warning");
+    // Deletion must be an admin menu action, not an always-visible red block.
+    // A rapid repeated physical tap at its old coordinates must never submit
+    // a delete or any other ledger operation without explicit confirmation.
+    await openTableMenu(t);const oldPoint=await point(t,deleteAction);
+    await touch(t,oldPoint);await until(t,modalOpen,"delete confirmation from the menu");
+    await until(t,`!${menuOpen}`,"delete selected from the menu");
+    await touch(t,oldPoint);await noMutationSince(t,0,0);
+    if(!await evalJS(t,modalOpen)){
+      // The first verified confirmation may have been dismissed by this
+      // outside tap. Deliberately reopen to test the separate cancel control.
+      await selectTableAction(t,deleteAction);await until(t,modalOpen,"new delete confirmation");
+    }
+    assert.match(await evalJS(t,'document.querySelector("#modal-description").textContent'),/все её операции|все ее операции|all its operations/i);
+    assert.match(await evalJS(t,'document.querySelector("#modal-description").textContent'),/нельзя отменить|cannot be undone/i);
+    await waitVisible(t,confirm);await assertTargets(t,[confirm,cancel]);
+    await noMutationSince(t,0,0);await closeDialog(t);await noMutationSince(t,0,0);
+    assert.equal(await visible(t,deleteAction),false,"closing confirmation does not reopen clutter");
+    assert.equal(await evalJS(t,`document.activeElement===document.querySelector(${JSON.stringify(menuTrigger)})`),true,"restore focus to visible menu trigger");
+    if(count===1){
+      // On a cached, verified table, common actions remain available offline;
+      // destructive administrative deletion may not be queued or executed.
+      await setOffline(t,true);await waitVisible(t,"#global-sync-bar");
+      await openTableMenu(t);
+      for(const action of [nominalAction,addAction])await waitVisible(t,action);
+      if(await visible(t,deleteAction)&&!await evalJS(t,`document.querySelector(${JSON.stringify(deleteAction)}).disabled`)){
+        await selectTableAction(t,deleteAction);await delay(450);assert.equal(await evalJS(t,modalOpen),false,"offline delete confirmation must not allow deletion");
+      } else await pressKey(t,"Escape");
+      await selectTableAction(t,addAction);await waitVisible(t,'#modal-form select[name="player_id"]');await closeDialog(t);
+      await noMutationSince(t,0,0);
+      await setOffline(t,false);await evalJS(t,'window.dispatchEvent(new Event("online"))');
+      await until(t,'document.querySelector("#global-sync-bar").hidden',"reconnected quiet table");
+      await tap(t,quick(a));await waitClean(t,1,total+nominal);await waitVisible(t,"#session-last-record");
+      await waitVisible(t,"#session-undo-last-btn");
+      assert.match(await evalJS(t,'document.querySelector("#session-last-record-text").textContent'),/Алексей/);
+      assert.match(await evalJS(t,'document.querySelector("#session-last-record-text").textContent'),/750/);
+      await assertTargets(t,["#session-undo-last-btn"]);
+      assert.equal(await evalJS(t,'document.querySelector("#session-operations-count").textContent'),"2");
+      // A receipt is temporary; the game log remains complete and reversible.
+      await until(t,`!${testVisible("#session-last-record")}`,"recent compact receipt expires");
+      await tap(t,"#operations-panel > summary");
+      const actual=committed[0].ack.operation_id;
+      await waitVisible(t,`[data-reverse-operation="${actual}"]`);
+      assert.equal(await evalJS(t,'document.querySelector("#session-operations-count").textContent'),"2");
+      assert.equal(committed.length,1);
+      // Explicitly confirm deletion only against this synthetic table, making
+      // sure the existing admin permission, target, request and navigation
+      // contract still works after relocating the trigger.
+      await selectTableAction(t,deleteAction);await waitVisible(t,confirm);
+      await noMutationSince(t,1,1);
+      await tap(t,confirm);await until(t,'document.body.dataset.screen==="lobby"',"confirmed synthetic deletion navigates home");
+      assert.equal(adminAttempts.length,1);assert.equal(adminAttempts[0].sessionId,id);assert.ok(deleted);
+      assert.equal(committed.length,1);
+    }
+  }finally{await cdp("Target.disposeBrowserContext",{browserContextId});}
+  console.log(`PASS compact table ${width}×${height}, ${count} players: hidden clutter, accessible menu, preview/cancel safety`);
+}
 try {
+  for(const [count,width,height] of [[0,375,667],[1,390,844],[12,375,667],[12,390,844]])await compactTableScenario(count,width,height);
+  resetFixture(7);
   const device=await tab(390,844);
   await stateIs(device,`s.session?.id===${JSON.stringify(id)} && s.session?.totalChips===${roster.length*openingAmount} && s.players.length===7 && s.replayIdentityVerified===true && s.localRuntimeStatus==="available"`,"verified durable table");
   await until(device,'!!navigator.serviceWorker.controller',"offline shell installed");
@@ -323,14 +464,16 @@ try {
   assert.equal(await evalJS(device,`document.querySelector(${JSON.stringify(amount)}).value`),"");
   await closeDialog(device);
   await noMutationSince(device,0,0);
-  await tap(device,"#session-buy-in-default-btn");
+  await selectTableAction(device,nominalAction);
   await waitVisible(device,amount);
   await setAmount(device,nominal);
   await tap(device,confirm);
   await until(device,'document.querySelector("#modal-root").hidden',"default saved");
   await noMutationSince(device,0,0);
   assert.match(await evalJS(device,`document.querySelector(${JSON.stringify(quick(a))}).textContent`),/750/);
-  await assertTargets(device,[quick(a),player(a),"#session-buy-in-default-btn"]);
+  await assertTargets(device,[quick(a),player(a),menuTrigger]);
+  await openTableMenu(device);await assertTargets(device,[nominalAction,addAction]);
+  assert.equal(await visible(device,deleteAction),false,"non-admin may not have deletion in the popover");await pressKey(device,"Escape");
 
   // Reproduce the actual synchronized-warning collapse race: in Chromium
   // a trusted touch's pointerup may retain implicit capture A, yet the
@@ -613,7 +756,7 @@ try {
   try {
     const direct=await tab(390,844,browserContextId);
     await stateIs(direct,`!s.authUiEnabled && s.authChecked && s.session?.id===${JSON.stringify(id)} && s.sessionDataSource==="server" && s.session.totalChips===1000`,"public online table");
-    await tap(direct,"#session-buy-in-default-btn");await waitVisible(direct,amount);
+    await selectTableAction(direct,nominalAction);await waitVisible(direct,amount);
     await setAmount(direct,600);await tap(direct,confirm);
     await until(direct,'document.querySelector("#modal-root").hidden',"public default saved");
     await delay(350);
