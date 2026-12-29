@@ -78,3 +78,18 @@ test('ledger totals must equal players; a tie in player ranks can arrive in eith
   const first=verifiedLedgerSnapshot(sessionId,valid,snapshot());valid.body.players.reverse();
   assert.ok(await resolveRejectedFinish({...c,server:first,loadLedger:async()=>valid}));
 });
+
+test("conflict presentation never treats an unverified response as a server balance", async()=>{
+  const {isDomainConflict,rejectedFinishRemaining}=await import('../web/js/offline-conflicts.js');
+  const base={frozen:true,errorKind:'domain',blockedCount:1,
+    errorDetails:{status:409,code:'session_not_balanced',details:{remaining_chips:100}}};
+  assert.equal(isDomainConflict(base),true);
+  assert.equal(rejectedFinishRemaining(base),100);
+  for(const q of [null,{...base,errorKind:'authorization'},{...base,blockedCount:0},{...base,frozen:false},
+    {...base,errorDetails:{...base.errorDetails,status:503}},
+    {...base,errorDetails:{...base.errorDetails,code:'invalid_local_command'}},
+    {...base,errorDetails:{...base.errorDetails,details:{remaining_chips:'100'}}},
+    {...base,errorDetails:{...base.errorDetails,details:{remaining_chips:0}}},
+    {...base,errorDetails:{...base.errorDetails,details:{remaining_chips:NaN}}},
+    {...base,errorDetails:null}]) assert.equal(rejectedFinishRemaining(q),null);
+});

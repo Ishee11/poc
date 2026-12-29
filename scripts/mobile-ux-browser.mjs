@@ -110,9 +110,20 @@ const tap=async(tab,selector)=>{
 try {
   const device = await tab();
   await until(device,'document.querySelectorAll("#players-wrap .player-row").length===7 && !document.getElementById("session-action-mode-cash-out").disabled', "synthetic game");
-  await until(device,'document.querySelector("#global-sync-bar") && !document.querySelector("#global-sync-bar").hidden', "global sync bar");
-  const count = await evalJS(device,'[...document.querySelectorAll("#players-wrap .player-row")].filter(e=>e.getBoundingClientRect().top<innerHeight).length');
-  assert.ok(count>=6, `only ${count} player cards are visible at 390×844`);
+  await until(device,'(async()=>{const s=(await import("/static/js/state.js")).state;return s.sessionDataSource==="server"&&s.localRuntimeStatus==="available"&&s.outboxQueueKnown===true&&document.querySelector("#global-sync-bar")?.hidden===true;})()', "healthy session without informational sync bar");
+  const completeRows=()=>evalJS(device,`(()=>{const q=document.querySelector(".session-quick-actions").getBoundingClientRect();return [...document.querySelectorAll("#players-wrap .player-row")].filter(e=>{const r=e.getBoundingClientRect();return r.top>=q.bottom-2&&r.bottom<=innerHeight+1}).length;})()`);
+  const count=await completeRows();
+  assert.equal(count,7,`only ${count} complete player cards at 390×844`);
+  assert.equal(await evalJS(device,'getComputedStyle(document.getElementById("session-open-results-btn")).display==="none"'),true,"standalone calculations button should be hidden during active play");
+  assert.equal(await evalJS(device,'[...document.querySelectorAll("#session-add-player-btn, #session-actions-more summary")].every(e=>{const r=e.getBoundingClientRect();return Math.min(r.width,r.height)>=44})'),true);
+  // Undo stays behind the menu and requires the unchanged confirmation.
+  await tap(device,"#session-actions-more summary");
+  assert.equal(await evalJS(device,'document.getElementById("session-actions-more").open'),true);
+  await tap(device,"#session-undo-last-btn");
+  await until(device,'!!document.querySelector("#modal-confirm-btn")',"undo confirmation");
+  assert.equal(await evalJS(device,'document.getElementById("session-actions-more").open'),false);
+  await tap(device,"#modal-cancel-btn");
+  await evalJS(device,"window.scrollTo(0,0)");
   assert.equal(await evalJS(device,'[...document.querySelectorAll("#players-wrap .row-action:not([hidden]), #session-action-mode-rebuy, #session-action-mode-cash-out")].every(e=>{const r=e.getBoundingClientRect();return Math.min(r.width,r.height)>=44})'),true);
   // Simulate scroll and check the fixed interaction band remains visible.
   await evalJS(device,"window.scrollTo(0,document.documentElement.scrollHeight)");
@@ -146,6 +157,20 @@ try {
   await evalJS(device,"window.scrollTo(0,0)");
   await delay(100);
   assert.equal(await evalJS(device,'document.documentElement.scrollWidth <= innerWidth+1'),true);
+  assert.ok(await completeRows()>=6,"six complete player cards at 375×667");
+  // Desktop reveals the existing, single ledger to the right of the players.
+  await cdp("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false,screenWidth:1440,screenHeight:900},device);
+  await until(device,'document.getElementById("operations-panel").open',"desktop expanded history");
+  await evalJS(device,"window.scrollTo(0,0)");
+  await delay(120);
+  assert.equal(await evalJS(device,'(()=>{const p=document.querySelector(".session-players-panel").getBoundingClientRect(),o=document.querySelector("#operations-panel").getBoundingClientRect(),s=document.querySelector(".session-summary-panel").getBoundingClientRect();return o.x>=p.right&&s.x>=p.right&&o.top<innerHeight&&document.querySelectorAll("#operations-wrap").length===1&&document.querySelectorAll("#players-wrap").length===1})()'),true);
+  assert.equal(await completeRows(),7,"all desktop players visible");
+  await cdp("Emulation.setDeviceMetricsOverride",{width:768,height:900,deviceScaleFactor:1,mobile:true,screenWidth:768,screenHeight:900},device);
+  await until(device,'!document.getElementById("operations-panel").open',"tablet collapsed history");
+  assert.equal(await evalJS(device,'document.documentElement.scrollWidth <= innerWidth+1'),true);
+  await cdp("Emulation.setDeviceMetricsOverride",{width:375,height:667,deviceScaleFactor:1,mobile:true,screenWidth:375,screenHeight:667},device);
+  await evalJS(device,"window.scrollTo(0,0)");
+  await delay(100);
   // A trip to the blind clock should return to the same table in the chosen
   // action mode, without forcing a lobby visit.
   await tap(device,"#header-blinds-clock-btn");
@@ -157,9 +182,16 @@ try {
   await tap(device,"#blinds-back-home-btn");
   await until(device,'document.body.dataset.screen==="session" && location.pathname==="/session/'+id+'"', "return offline to original game");
   assert.equal(await evalJS(device,'document.querySelector("#session-action-mode-cash-out").getAttribute("aria-pressed")'),"true");
+  await until(device,'document.querySelector("#global-sync-bar").dataset.compact!=="true" && !document.querySelector("#global-sync-bar").hidden',"offline warning visible");
+  await cdp("Network.emulateNetworkConditions",{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1},device);
+  await tap(device,"#header-account-btn");
+  await until(device,'document.body.dataset.screen==="account" && !document.getElementById("account-footer-actions").hidden',"profile readiness");
+  await tap(device,"#account-offline-preflight-btn");
+  await until(device,'document.getElementById("offline-preflight-dialog")?.open',"readiness details still reachable");
+  await evalJS(device,'document.getElementById("offline-preflight-dialog").close()');
   assert.equal(posts,0,"UI preview should not submit game operations");
   assert.deepEqual(exceptions,[]);
-  console.log("PASS: mobile layout & sticky actions, honest dynamic amounts, keyboard-height footer, timer return + stale level (390×844 / 390×410 / 375×667).");
+  console.log("PASS: quiet verified status, visible offline warning, mobile rows/touch/sticky/undo, desktop single ledger, readiness in profile, modal amounts and timer return (390×844 / 390×410 / 375×667 / 768×900 / 1440×900).");
 } finally {
   try {
     proc.kill("SIGTERM");
