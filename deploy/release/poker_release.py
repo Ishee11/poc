@@ -604,6 +604,21 @@ def official_repo(doc):
         isinstance(doc.get("full_name"),str) and doc["full_name"].lower() == "ishee11/poc"
 
 
+def authorized_artifact_run(run,spec,sha):
+    return (run.get("id") == spec.run_id and run.get("run_attempt") == spec.attempt and
+            run.get("workflow_id") == ARTIFACT_WORKFLOW_ID and run.get("path") == ARTIFACT_WORKFLOW_PATH and
+            run.get("head_sha") == sha and run.get("head_branch") == "dev" and
+            run.get("event") in ("push","workflow_dispatch") and run.get("status") == "in_progress" and
+            run.get("conclusion") is None and official_repo(run.get("repository")) and
+            official_repo(run.get("head_repository")))
+
+
+def current_artifact_run(spec,sha,deadline):
+    valid_stream_spec(spec)
+    run = strict_json(get_official(GITHUB_API+f"/actions/runs/{spec.run_id}",deadline=deadline))
+    need(authorized_artifact_run(run,spec,sha), "artifact deployment run is obsolete or no longer active")
+
+
 def artifact_proof(spec, sha, tree, deadline):
     """Independently trust the public GitHub build, not the SSH caller's hash."""
     valid_stream_spec(spec)
@@ -614,16 +629,9 @@ def artifact_proof(spec, sha, tree, deadline):
     run_path = f"/actions/runs/{spec.run_id}"
     # The current run and its numbered attempt are different API resources.
     # Checking both prevents a replay of an old artifact after a partial rerun.
-    def same_run(run):
-        return (run.get("id") == spec.run_id and run.get("run_attempt") == spec.attempt and
-                run.get("workflow_id") == ARTIFACT_WORKFLOW_ID and run.get("path") == ARTIFACT_WORKFLOW_PATH and
-                run.get("head_sha") == sha and run.get("head_branch") == "dev" and
-                run.get("event") in ("push","workflow_dispatch") and run.get("status") == "in_progress" and
-                run.get("conclusion") is None and official_repo(run.get("repository")) and
-                official_repo(run.get("head_repository")))
-    need(same_run(fetch(run_path)), "artifact is not from the current authorized dev workflow run")
+    need(authorized_artifact_run(fetch(run_path),spec,sha), "artifact is not from the current authorized dev workflow run")
     attempt_path = f"{run_path}/attempts/{spec.attempt}"
-    need(same_run(fetch(attempt_path)), "artifact workflow attempt identity mismatch")
+    need(authorized_artifact_run(fetch(attempt_path),spec,sha), "artifact workflow attempt identity mismatch")
     jobs = fetch(attempt_path+"/jobs?per_page=100")
     rows = jobs.get("jobs")
     need(isinstance(rows,list) and type(jobs.get("total_count")) is int and
@@ -961,6 +969,7 @@ def stream_candidate(spec,sha,tree,root,cfg,deadline):
         bundle = directory/"bundle.tar"
         receive_bundle(spec,bundle,deadline)
         prepared = prepare_stream_image(bundle,directory,spec,sha,tree,schema,assets,deadline)
+        current_artifact_run(spec,sha,deadline)
         current_head("dev",sha,tree,deadline=deadline)  # stale input must not import an image
         image_id = load_stream_image(prepared,deadline)
         proof.update(config_id=image_id,diff_ids=list(prepared.diff_ids))
@@ -1014,10 +1023,17 @@ def release(phase, verb, sha, tree, registry_digest, root, cfg):
     artifact = None
     runtime_ref = ref
     if stream is not None:
+        # Never receive/import a newly rebuilt but different manifest for an
+        # already verified identical source. The existing receipt is immutable.
+        if pointer.exists():
+            recorded = read(root/read(pointer)["directory"]/"transaction.json")
+            if recorded.get("status")=="verified" and (recorded.get("sha"),recorded.get("tree"))==(sha,tree):
+                need(recorded.get("ref")==ref,"verified source already belongs to a different manifest")
         image_id,assets,image_schema,artifact = stream_candidate(stream,sha,tree,root,cfg,switch_deadline)
         # create by exact config ID, not an unverified mutable local tag. The
         # registry manifest identity remains separately recorded as `ref`.
         runtime_ref = image_id
+        current_artifact_run(stream,sha,switch_deadline)
         current_head(phase,sha,tree,deadline=switch_deadline)
     else:
         image_id, assets, image_schema = ensure_candidate(ref, tree, cfg["approved_schema_trees"], sha if phase == "dev" else None)
@@ -1061,6 +1077,7 @@ def release(phase, verb, sha, tree, registry_digest, root, cfg):
     config, extra = create_config(a, runtime_ref, token)
     if stream is not None:
         private_dump(t,d,deadline=switch_deadline)
+        current_artifact_run(stream,sha,switch_deadline)
         current_head(phase,sha,tree,deadline=switch_deadline)
     else:
         private_dump(t, d)
