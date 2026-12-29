@@ -148,7 +148,27 @@ try {
     await tapMobileOrClick(device,width,preset);
     assert.equal(await evalJS(device,'document.querySelector("#modal-form input[name=chips]").value'),"35000");
     assert.match(await evalJS(device,'document.getElementById("modal-confirm-btn").textContent'),/35[\s\u00a0]000/);
-    assert.equal(await evalJS(device,`[...document.querySelectorAll("#modal-root button:not([hidden])")].every(e=>{const r=e.getBoundingClientRect();return Math.min(r.width,r.height)>=44})`),true);
+    // A mobile tap also moves :hover. Chromium reports fractional rounding
+    // (e.g. 43.999938px for a 44px button) while translateY is transitioning.
+    // Wait for the ordinary-motion dialog to settle, not for targets to pass.
+    const buttonSizes = await evalJS(device,`(async()=>{
+      const root=document.querySelector("#modal-root");
+      const frame=()=>new Promise(requestAnimationFrame);
+      await document.fonts.ready;
+      await frame();
+      await frame();
+      const finite=root.getAnimations({subtree:true}).filter(a=>
+        a.effect && Number.isFinite(a.effect.getTiming().iterations));
+      await Promise.allSettled(finite.map(a=>a.finished));
+      await frame();
+      await frame();
+      return [...root.querySelectorAll("button:not([hidden])")].map(e=>{
+        const r=e.getBoundingClientRect();
+        return {text:e.textContent,width:r.width,height:r.height};
+      });
+    })()`);
+    assert.ok(buttonSizes.length > 0 && buttonSizes.every(e=>Math.min(e.width,e.height)>=44),
+      "Modal targets must be at least 44 CSS px: "+JSON.stringify(buttonSizes));
     assert.equal(await evalJS(device,`(()=>{const e=document.querySelector("#modal-form input[name=chips]");e.value="35001";e.dispatchEvent(new Event('input',{bubbles:true}));return e.validity.rangeOverflow})()`),true);
     assert.equal(posts,0,"preview, mode and preset do not write");
     await tapMobileOrClick(device,width,'#modal-cancel-btn');
