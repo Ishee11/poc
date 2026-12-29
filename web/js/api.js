@@ -166,7 +166,7 @@ function rid() {
 
 // ===== sessions =====
 
-export function startSession({ sessionId, chipRate, bigBlind, currency, requestId, expectedAccount, offlineV1 }) {
+export function startSession({ sessionId, chipRate, bigBlind, currency, requestId, expectedAccount, offlineV1, occurredAt }) {
   return request("/sessions/start", {
     method: "POST", expectedAccount, offlineV1,
     body: JSON.stringify({
@@ -175,16 +175,18 @@ export function startSession({ sessionId, chipRate, bigBlind, currency, requestI
       big_blind: bigBlind,
       currency,
       request_id: requestId || rid(),
+      occurred_at: offlineV1 ? occurredAt : undefined,
     }),
   });
 }
 
-export function finishSession({ sessionId, requestId, expectedAccount, offlineV1 }) {
+export function finishSession({ sessionId, requestId, expectedAccount, offlineV1, occurredAt }) {
   return request("/sessions/finish", {
     method: "POST", expectedAccount, offlineV1,
     body: JSON.stringify({
       session_id: sessionId,
       request_id: requestId || rid(),
+      occurred_at: offlineV1 ? occurredAt : undefined,
     }),
   });
 }
@@ -309,34 +311,34 @@ export function saveSettlementTransfers(sessionId, transfers) {
 
 // ===== operations =====
 
-export function buyIn({ sessionId, playerId, chips, requestId, expectedAccount, offlineV1 }) {
+export function buyIn({ sessionId, playerId, chips, requestId, expectedAccount, offlineV1, occurredAt }) {
   const command = serializeBuyInCommand({ sessionId, playerId, chips, requestId });
   return withRequestId(
     request("/operations/buy-in", {
       method: "POST", expectedAccount, offlineV1,
-      body: JSON.stringify(command.payload),
+      body: JSON.stringify({ ...command.payload, occurred_at: offlineV1 ? occurredAt : undefined }),
     }),
     command.requestId,
   );
 }
 
-export function cashOut({ sessionId, playerId, chips, requestId, expectedAccount, offlineV1 }) {
+export function cashOut({ sessionId, playerId, chips, requestId, expectedAccount, offlineV1, occurredAt }) {
   const command = serializeCashOutCommand({ sessionId, playerId, chips, requestId });
   return withRequestId(
     request("/operations/cash-out", {
       method: "POST", expectedAccount, offlineV1,
-      body: JSON.stringify(command.payload),
+      body: JSON.stringify({ ...command.payload, occurred_at: offlineV1 ? occurredAt : undefined }),
     }),
     command.requestId,
   );
 }
 
-export function reverseOperation({ operationId, sessionId, requestId, expectedAccount, offlineV1 }) {
+export function reverseOperation({ operationId, sessionId, requestId, expectedAccount, offlineV1, occurredAt }) {
   const command = serializeReverseOperationCommand({ operationId, requestId });
   return withRequestId(
     request(`/operations/reverse?session_id=${encodeURIComponent(sessionId)}`, {
       method: "POST", expectedAccount, offlineV1,
-      body: JSON.stringify(command.payload),
+      body: JSON.stringify({ ...command.payload, occurred_at: offlineV1 ? occurredAt : undefined }),
     }),
     command.requestId,
   );

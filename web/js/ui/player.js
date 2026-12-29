@@ -1,3 +1,4 @@
+import { playedStartAt } from "../game-time.js";
 import { accountScope, gameWritesSupported, hasOfflineGrant } from "../offline-identity.js";
 import { readViewCache, writeViewCache } from "../scoped-local-db.js";
 import {
@@ -635,7 +636,7 @@ export function renderPlayerDetail() {
     .map(
       (session) => `
         <tr class="clickable-row table-clickable-row" data-open-session="${escapeHtml(session.session_id)}" tabindex="0" role="button">
-          <td>${escapeHtml(formatDate(session.session_created_at))}</td>
+          <td>${escapeHtml(formatDate(playedStartAt(session)))}</td>
           <td>${escapeHtml(statusLabel(session.status))}</td>
           <td>${formatNumber(session.buy_in_chips)}</td>
           <td>${formatNumber(session.cash_out_chips)}</td>
@@ -768,7 +769,7 @@ function renderPlayerSessionCards(sessions) {
             <div class="card-item mobile-player-session-card clickable-row" data-open-session="${escapeHtml(session.session_id)}" tabindex="0" role="button">
               <div class="card-header">
                 <div>
-                  <div class="card-title">${escapeHtml(formatDate(session.session_created_at))}</div>
+                  <div class="card-title">${escapeHtml(formatDate(playedStartAt(session)))}</div>
                   <div class="row-meta">${escapeHtml(statusLabel(session.status))}</div>
                 </div>
                 <strong class="${Number(session.profit_money) >= 0 ? "profit-positive" : "profit-negative"}">${formatMoney(session.profit_money, session.currency)}</strong>

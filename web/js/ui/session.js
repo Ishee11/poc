@@ -1,3 +1,4 @@
+import { playedStartAt, playedFinishAt, playedOperationAt } from "../game-time.js";
 import { openConflictReview } from "../offline-conflicts.js";
 import { rememberLocalGame } from "./lobby.js";
 import { lifecycleCommand, newLocalSession, finishLocalSnapshot, acknowledgeLifecycle } from "../local-session-lifecycle.js";
@@ -207,10 +208,11 @@ export async function startLocalSession({ chipRate, bigBlind, currency }) {
   const scope = accountScope();
   const client = scopedClient(scope);
   const sessionId = createRequestId();
-  const snapshot = newLocalSession({ sessionId, chipRate, bigBlind, currency });
+  const occurredAt = new Date().toISOString();
+  const snapshot = newLocalSession({ sessionId, chipRate, bigBlind, currency, now: occurredAt });
   const command = lifecycleCommand("start_session", sessionId, 1, {
     client_id: sessionId, chip_rate: chipRate, big_blind: bigBlind, currency,
-  });
+  }, undefined, occurredAt);
   await client.writeLocalSessionBatch(snapshot, [command], null);
   rememberLocalGame(snapshot, scope);
   if (scope !== accountScope()) return;
@@ -339,6 +341,9 @@ function showSessionRoute(sessionId, replace) {
 
 const tableRefreshes = new Map();
 let compactLedgerAvailable = true;
+// A delta digest deliberately excludes optional display metadata. Do not use a
+// digest from a different version of the timestamp API.
+let timestampLedgerBasis = "";
 const recentLedgerOperations = 50;
 
 function sessionAudience() {
@@ -362,7 +367,9 @@ function refreshSessionFromServer(sessionId, prefetchedSessionResult = null, { l
   const next = Promise.resolve().then(async () => {
     const isCurrentAudience = () => sessionAudience() === audience;
     if (state.activeSessionId !== sessionId || !isCurrentAudience()) return { status: "stale" };
-    if (ledger && confirmedOperationID && state.sessionDataSource === "server" &&
+    const timestampBasis = JSON.stringify([audience, sessionId, state.serverOfflineTimestampVersion]);
+    const sameTimestampVersion = timestampBasis === timestampLedgerBasis;
+    if (ledger && sameTimestampVersion && confirmedOperationID && state.sessionDataSource === "server" &&
         state.operations.some((op) => op.id === confirmedOperationID && op.sync_status !== "pending")) {
       return { status: "fresh" };
     }
@@ -391,7 +398,7 @@ function refreshSessionFromServer(sessionId, prefetchedSessionResult = null, { l
         if (client && (await client.listSessionProjectionCommands(sessionId)).length) return {};
         if (compactLedgerAvailable) {
           const oldOperations = state.operations.slice(0, recentLedgerOperations);
-          const base = ledger && state.sessionDataSource === "server" ? await operationWindowDigest(oldOperations) : "";
+          const base = ledger && sameTimestampVersion && state.sessionDataSource === "server" ? await operationWindowDigest(oldOperations) : "";
           const response = await getSessionLedger(sessionId, { ...access, base, count: oldOperations.length });
           // A JSON 404/403/401 can mean this table disappeared or access was
           // revoked. Only a genuinely missing endpoint enables legacy reads.
@@ -434,7 +441,13 @@ function refreshSessionFromServer(sessionId, prefetchedSessionResult = null, { l
       },
       transformSnapshot: (snapshot) => !compactLedgerAvailable ? { ...snapshot, session: { ...snapshot.session, onlineOnly:true } }
         : client ? { ...snapshot, local_revision: snapshot.local_revision + 1 } : snapshot,
-      onApplied: renderSessionSlice,
+      onApplied: (snapshot) => {
+        timestampLedgerBasis = timestampBasis;
+        // The authoritative ledger may be the first response carrying the
+        // accepted start/finish time. Refresh the offline lobby record too.
+        if (compactLedgerAvailable && client) rememberLocalGame(snapshot, audience);
+        renderSessionSlice();
+      },
     });
     if (result.status === "failed" && [401,403,404].includes(lastAccessStatus)) {
       if (client && !await client.deleteCleanSessionSnapshot(sessionId)) return { status: "pending" };
@@ -589,26 +602,28 @@ export function renderSession() {
   const onTable = Number(session.totalChips) || 0;
 
   if (titleDate) {
-    titleDate.textContent = formatSessionDate(session.createdAt);
+    titleDate.textContent = formatSessionDate(playedStartAt(session));
   }
   if (titleTime) {
-    titleTime.textContent = formatSessionTime(session.createdAt);
+    titleTime.textContent = formatSessionTime(playedStartAt(session));
   }
   if (brandTitle) {
     brandTitle.textContent = session.status === "finished"
       ? t("session.headerFinished")
       : t("session.headerActive");
   }
-  const hasFinishedAt = session.status === "finished" && Boolean(session.finishedAt);
+  const hasFinishedAt = session.status === "finished" && Boolean(playedFinishAt(session));
   if (finishedDate) {
-    finishedDate.textContent = hasFinishedAt ? formatSessionDate(session.finishedAt) : "";
+    finishedDate.textContent = hasFinishedAt ? formatSessionDate(playedFinishAt(session)) : "";
   }
   if (finishedTime) {
-    finishedTime.textContent = hasFinishedAt ? formatSessionTime(session.finishedAt) : "";
+    finishedTime.textContent = hasFinishedAt ? formatSessionTime(playedFinishAt(session)) : "";
   }
   if (finishedRow) {
     finishedRow.hidden = !hasFinishedAt;
   }
+  const timeNote = document.getElementById("workspace-game-time-note");
+  if (timeNote) timeNote.hidden = !(session.localStartPending || session.localFinishPending || session.startTimeUnverified || session.finishTimeUnverified);
   if (chipRate) {
     chipRate.textContent = t("session.chipRateValue", {
       currencySymbol: currencySymbol(session.currency),
@@ -756,7 +771,7 @@ export function renderOperations() {
             </div>
             <div class="inline-stats">
               <span>${escapeHtml(t("session.chips"))}: ${formatNumber(operation.chips)}</span>
-              <span>${escapeHtml(formatDate(operation.created_at))}</span>
+              <span>${escapeHtml(formatDate(playedOperationAt(operation)))}</span>
             </div>
             ${isPending ? `<span class="operation-sync-label">${escapeHtml(t("sync.pendingRow"))}</span>` : ""}
           </div>
@@ -780,7 +795,7 @@ export function renderOperations() {
             </div>
             <div class="inline-stats">
               <span>${escapeHtml(t("common.status"))}: ${escapeHtml(statusLabel("finished"))}</span>
-              <span>${state.session.finishedAt ? escapeHtml(formatDate(state.session.finishedAt)) : "-"}</span>
+              <span>${playedFinishAt(state.session) ? escapeHtml(formatDate(playedFinishAt(state.session))) : "-"}</span>
             </div>
           </div>
           <span class="muted">-</span>
@@ -2106,8 +2121,9 @@ async function confirmFinishSession() {
           const client = scopedClient(scope);
           const current = await client.readSessionSnapshot(sessionId);
           const sequence = await client.nextSessionCommandSequence(sessionId);
-          next = finishLocalSnapshot(current);
-          const command = lifecycleCommand("finish_session", sessionId, sequence, { session_id: sessionId }, requestId);
+          const occurredAt = new Date().toISOString();
+          next = finishLocalSnapshot(current, occurredAt);
+          const command = lifecycleCommand("finish_session", sessionId, sequence, { session_id: sessionId }, requestId, occurredAt);
           await client.writeLocalSessionBatch(next, [command], current.local_revision);
         } catch (error) { console.error(error); showNotice(t("error.localSessionSaveFailed"), "error"); return false; }
         // Past this point it is committed even if the UI is destroyed.

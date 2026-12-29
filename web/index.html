@@ -1194,6 +1194,7 @@
                                     <span id="workspace-finished-time">-</span>
                                 </span>
                             </div>
+                            <div id="workspace-game-time-note" class="muted" data-i18n="session.gameTimeUnverified" hidden>Time saved on this device; not checked against the server yet.</div>
                             <div class="title-row session-status-row">
                                 <span
                                     id="workspace-status"
@@ -1407,7 +1408,7 @@ class="results-close-bill-btn"
                                 <span id="session-operations-count">0</span>
                             </span>
                         </summary>
-                        <p class="muted" data-i18n="session.operationTimeHint">Pending rows use this device’s time. Confirmed rows show when the server recorded them, which can be later if you played offline.</p>
+                        <p class="muted" data-i18n="session.operationTimeHint">Pending rows show this device’s time. Confirmed rows use the saved game time when accepted by the server; records without an accepted device time show server receipt time. The order of recorded actions is unchanged.</p>
                         <div id="operations-wrap"></div>
                     </details>
 

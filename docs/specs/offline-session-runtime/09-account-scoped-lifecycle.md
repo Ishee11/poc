@@ -38,11 +38,15 @@ is slow or unavailable. The server remains the source of truth.
   locally; a stale zero does not invent the next level. Server mutations
   remain online-only.
 
-Known limitation: the device preserves timestamps while records are pending.
-The server presently uses the time it receives them for confirmed history.
-A long outage may therefore shift displayed session/operation times. A later
-additive change should retain occurred_at separately from server recording
-time, without changing authoritative ordering or audit semantics.
+Event time is preserved separately from server recording time by optional
+`started_occurred_at`, `finished_occurred_at`, and operation `occurred_at`
+fields. The versioned replay capability permits stable local event times;
+server ordering, audit, and idempotency do not use unverified client wall
+clock for ordering. Implausible well-formed timestamps are omitted rather
+than blocking otherwise valid ledger operations. Legacy clients and servers
+fall back to recording time. Existing financial aggregate periods retain
+their server-defined date semantics; session listing uses the displayed
+session start date.
 
 ## Verification before promotion
 

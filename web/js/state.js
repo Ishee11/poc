@@ -9,6 +9,7 @@ export const state = {
   authChecked: false,
   apiReachable: null,
   serverOfflineVersion: null,
+  serverOfflineTimestampVersion: null,
   replayIdentityVerified: false,
   authLoginOpen: false,
 	authMode: "login",

@@ -39,6 +39,7 @@ export function restoreOfflineIdentity() {
   if (grant) state.authUser = { id: grant.id, role: "user" };
   state.authChecked = false;
   state.serverOfflineVersion = null; // Live capability is never restored from storage.
+  state.serverOfflineTimestampVersion = null;
   return Boolean(grant);
 }
 

@@ -1,3 +1,4 @@
+import { validGameTime } from "./game-time.js";
 const LOCAL_COMMAND_KINDS = new Set(["buy_in", "cash_out"]);
 export const SESSION_REPLAY_REQUEST_EVENT = "poker-session-replay-request";
 
@@ -358,6 +359,11 @@ export function reconcileSessionOperationAcknowledgement(snapshot, command, ackn
       chips: Number(ack.chips),
       created_at: createdAt,
     };
+    // Only the server can confirm that this event time was accepted. Never
+    // promote a provisional timestamp into confirmed data on old servers.
+    const occurredAt = validGameTime(ack.occurred_at);
+    if (occurredAt) persisted.occurred_at = occurredAt;
+    else delete persisted.occurred_at;
     delete persisted.sync_status;
     delete persisted.sequence;
     return persisted;

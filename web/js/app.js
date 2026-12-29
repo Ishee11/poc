@@ -115,10 +115,12 @@ return createOutboxReplay({
     if (!canReplay() || accountScope() !== scope)
       return { ok: false, status: 0, errorKind: "network" };
     let result = await sendPersistedCommand(command, expectedAccount(),
-      { startSession, createPlayer, finishSession, buyIn, cashOut, reverseOperation });
+      { startSession, createPlayer, finishSession, buyIn, cashOut, reverseOperation },
+      { timestampVersion: state.serverOfflineTimestampVersion });
     if (result.status === 404 && !result.body?.error) {
       // Old deployment has no versioned routes. Keep the command intact.
       state.serverOfflineVersion = 0;
+      state.serverOfflineTimestampVersion = null;
       const warning = document.getElementById("incompatible-server-warning");
       if (warning) warning.hidden = false;
       result = { ...result, ok: false, status: 503, errorKind: "server" };
@@ -343,6 +345,7 @@ function expireStaleView() {
   grantOwner = "";
   state.authUser = null; state.authChecked = false; state.adminMode = false;
   state.serverOfflineVersion = null;
+  state.serverOfflineTimestampVersion = null;
   clearLocalAudienceView(); renderAuthPanel(); syncAdminMode();
   if (navigator.onLine !== false) void refreshRemoteState({ reason: "expired", force: true });
 }
@@ -456,10 +459,12 @@ function initializeRemoteRefreshLifecycle() {
   });
   window.addEventListener("offline", () => {
     state.serverOfflineVersion = null;
+    state.serverOfflineTimestampVersion = null;
     state.replayIdentityVerified = false;
   });
   window.addEventListener("online", () => {
     state.serverOfflineVersion = null;
+    state.serverOfflineTimestampVersion = null;
     state.replayIdentityVerified = false;
     replayAuthorizationScope = "";
     // A previous refresh may still be unwinding its offline requests.
@@ -562,6 +567,7 @@ function reportRemoteFailure(result, category, phase) {
 async function loadAuthConfig() {
   const res = await getAuthConfig();
   state.serverOfflineVersion = res.ok ? (res.body?.offline_first_version === 1 ? 1 : 0) : null;
+  state.serverOfflineTimestampVersion = state.serverOfflineVersion === 1 && res.body?.offline_timestamp_version === 1 ? 1 : null;
   const warning = document.getElementById("incompatible-server-warning");
   if (warning) warning.hidden = !res.ok || !res.body?.enabled || state.serverOfflineVersion === 1;
   if (res.ok && typeof res.body?.enabled === "boolean") {

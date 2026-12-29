@@ -1,3 +1,4 @@
+import { playedStartAt } from "../game-time.js";
 import { accountScope } from "../offline-identity.js";
 import { readViewCache, writeViewCache, scopedClient, currentScopeUsable } from "../scoped-local-db.js";
 import { getSessions } from "../api.js";
@@ -65,10 +66,12 @@ export async function loadSessions({ cacheOnly = false } = {}) {
 
 function sessionRow(snapshot) {
   const s = snapshot.session;
-  return { session_id: snapshot.session_id, status: s.status, created_at: s.createdAt,
+  return { session_id: snapshot.session_id, status: s.status, created_at: s.createdAt, started_occurred_at: s.startedOccurredAt,
+    finished_at: s.finishedAt, finished_occurred_at: s.finishedOccurredAt,
     chip_rate: s.chipRate, big_blind: s.bigBlind, currency: s.currency, total_buy_in: s.totalBuyIn,
     total_cash_out: s.totalCashOut, player_count: snapshot.players.length,
-    local_pending: Boolean(s.localStartPending || s.localFinishPending) };
+    local_pending: Boolean(s.localStartPending || s.localFinishPending),
+    local_time_unverified: Boolean(s.localStartPending || s.localFinishPending || s.startTimeUnverified || s.finishTimeUnverified) };
 }
 
 // Preserve the lobby row even when a newly created game was acknowledged
@@ -136,7 +139,7 @@ export function renderSessions() {
       return `
         <div class="session-row clickable-row" data-open-session="${escapeHtml(id)}" tabindex="0" role="button">
           <div class="row-main">
-            <div class="row-title">${escapeHtml(formatDate(session.created_at))}</div>
+            <div class="row-title">${escapeHtml(formatDate(playedStartAt(session)))}${session.local_time_unverified ? ` <small class="muted">${escapeHtml(t("session.gameTimeUnverifiedShort"))}</small>` : ""}</div>
             <div class="inline-stats">
               <span class="status-pill status-${escapeHtml(session.status || "unknown")}">${escapeHtml(session.local_pending ? t("sync.onlineSyncing", { count: 1 }) : statusLabel(session.status || "-"))}</span>
               <span>${escapeHtml(t("session.bigBlindShort"))}: ${formatNumber(session.big_blind)}</span>
@@ -188,7 +191,7 @@ export function syncSelect() {
       const id = session.session_id || session.id;
       const chipsOnTable = (Number(session.total_buy_in) || 0) - (Number(session.total_cash_out) || 0);
       const label = t("lobby.sessionOption", {
-        date: formatCompactDateTime(session.created_at),
+        date: formatCompactDateTime(playedStartAt(session)) + (session.local_time_unverified ? " · " + t("session.gameTimeUnverifiedShort") : ""),
         currencySymbol: currencySymbol(session.currency),
         chipRate: formatNumber(session.chip_rate),
         bigBlind: formatNumber(session.big_blind),
@@ -231,7 +234,7 @@ function renderLatestActiveSession(session) {
   }
 
   const chipsOnTable = (Number(session.total_buy_in) || 0) - (Number(session.total_cash_out) || 0);
-  date.textContent = formatLobbyLatestDateTime(session.created_at);
+  date.textContent = formatLobbyLatestDateTime(playedStartAt(session)) + (session.local_time_unverified ? " · " + t("session.gameTimeUnverifiedShort") : "");
   chipRate.textContent = t("session.chipRateValue", {
     currencySymbol: currencySymbol(session.currency),
     chips: formatNumber(session.chip_rate),
