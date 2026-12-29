@@ -28,7 +28,7 @@ const statMoney=[2500,1500,1000,0,-500,-1500,-3000,86520000,-9876543210];
 const stats = available.map((p,i)=>({...p,sessions_count:12-i,profit_money:statMoney[i],profit_chips:statMoney[i],last_activity_at:"2026-01-01T13:00:00Z",avg_buy_in_per_session:5000,avg_buy_in_money_per_session:5000,positive_streak:i%2}));
 const historyIds=["1","2"].map(i=>`7330ca69-a27a-4f48-984e-09cfea725d2${i}`);
 const playerDetail = {player:{...stats[0],total_buy_in:10000,total_cash_out:12500,sessions_count:2,money_by_currency:[{currency:"RUB",total_buy_in_money:5000,total_cash_out_money:7500,profit_money:2500,avg_profit_per_session:2500,roi_percent:50}]},total_sessions_count:2,visible_sessions_count:2,sessions:historyIds.map((session_id,i)=>({session_id,status:"finished",chip_rate:1,big_blind:100,currency:i?"USD":"RUB",session_created_at:"2026-01-01T10:00:00Z",session_finished_at:"2026-01-01T13:00:00Z",last_activity_at:"2026-01-01T13:00:00Z",buy_in_chips:5000,cash_out_chips:i?5000:7500,profit_chips:i?0:2500,profit_money:i?0:2500}))};
-let posts = 0;
+let posts = 0, archiveReads = 0;
 const server = createServer(async (req,res) => {
   const path = new URL(req.url,"http://127.0.0.1").pathname;
   const json = (x, status=200) => { res.writeHead(status,{"Content-Type":"application/json"});res.end(JSON.stringify(x)); };
@@ -49,6 +49,10 @@ levels:[{small_blind:10,big_blind:20,duration_minutes:2},{small_blind:20,big_bli
   if(path==="/stats/sessions") return json([session()]);
   if(path==="/stats/players") return json(empty?[]:stats);
   if(path==="/stats/player") return json(playerDetail);
+  if(path==="/settlement-transfers") {
+    archiveReads++;
+    return json([{id:"archived-synthetic-transfer",from:players[0].player_id,to:players[1].player_id,amount:123}]);
+  }
   if (path==="/account/players/available") return json({players:available});
   if (path.startsWith("/stats/") || path==="/players/unlinked" || path.startsWith("/account/")) return json([]);
   let file = (path === "/" || path === "/profile" || path.startsWith("/session/") || path.startsWith("/blinds") || path.startsWith("/player/") || path==="/players/stats") ? "index.html"
@@ -138,6 +142,7 @@ try {
     await visit('/session/'+id+'/results','document.body.dataset.screen==="results" && document.querySelector("#settlement-wrap")?.innerText.includes("после завершения")');
     assert.equal(await evalJS(browser,'document.querySelectorAll("#settlement-wrap .settlement-balance-row").length'),0);
     finished=true;
+    const beforeArchive=archiveReads;
     const finalWait='document.body.dataset.screen==="session" && !document.querySelector("#session-finished-preview").hidden && document.querySelectorAll("#session-finished-preview .settlement-balance-row").length===7 && !document.querySelector("#session-finished-preview .settlement-preliminary")';
     await visit('/session/'+id,finalWait);
     assert.equal(await evalJS(browser,'document.querySelector("#stat-total-money").textContent.replace(/\\s/g,"")'),"35000₽");
@@ -145,13 +150,24 @@ try {
     const balances=await evalJS(browser,'[...document.querySelectorAll("#session-finished-preview .settlement-balance-row strong")].map(e=>e.textContent.replace(/\\s/g,""))');
     assert.deepEqual(balances,["+2500₽","+1500₽","+1000₽","0₽","−500₽","−1500₽","−3000₽"]);
     assert.equal(await evalJS(browser,'document.querySelector("#session-finished-preview .settlement-balance-row .profit-neutral").textContent.replace(/\\s/g,"")'),"0₽");
-    const transfers=await evalJS(browser,'[...document.querySelectorAll("#session-finished-preview .settlement-transfer-row strong")].map(e=>e.textContent.replace(/\\s/g,""))');
-    assert.deepEqual(transfers,["2500₽","500₽","1000₽","500₽","500₽"]);
-    assert.match(await evalJS(browser,'document.querySelector("#session-finished-preview .settlement-transfer-note").textContent'),/не долги и не фактические платежи/);
+    assert.equal(await evalJS(browser,'document.querySelectorAll("#session-finished-preview .settlement-transfer-row,#session-finished-preview .settlement-transfer-note").length'),0);
+    assert.doesNotMatch(await evalJS(browser,'document.querySelector("#screen-session").innerText'),/Предлагаемые переводы|Подробнее о расчёте и архив|Ранее сохранённые переводы/);
+    assert.equal(await evalJS(browser,'document.querySelector("#session-historical-transfers").hidden'),true);
+    assert.equal(archiveReads,beforeArchive);
     await noOverflow(browser,"finished "+w); await snapshot(browser,w+"-finished");
     await visit('/session/'+id+'/results','document.body.dataset.screen==="results" && document.querySelectorAll("#settlement-wrap .settlement-balance-row").length===7');
     assert.deepEqual(await evalJS(browser,'[...document.querySelectorAll("#settlement-wrap .settlement-balance-row strong")].map(e=>e.textContent.replace(/\\s/g,""))'),balances);
+    assert.equal(await evalJS(browser,'document.querySelectorAll("#settlement-wrap .settlement-transfer-row,#settlement-wrap .settlement-transfer-note").length'),0);
     await noOverflow(browser,"results "+w); await snapshot(browser,w+"-results");
+    // Previously saved transfers are not lost. They are read on demand
+    // within the old direct results route only, with no mutation controls.
+    assert.equal(archiveReads,beforeArchive);
+    await evalJS(browser,'document.getElementById("historical-transfers").open=true');
+    await until(browser,'document.getElementById("historical-transfers-content").innerText.includes("123")',"read-only archived transfer");
+    assert.equal(archiveReads,beforeArchive+1);
+    assert.equal(await evalJS(browser,'document.querySelectorAll("#historical-transfers-content .settlement-transfer-row").length'),1);
+    assert.equal(await evalJS(browser,'document.querySelectorAll("#historical-transfers-content button").length'),0);
+    await evalJS(browser,'document.getElementById("historical-transfers").open=false');
     await visit('/players/stats','document.body.dataset.screen==="players-stats" && document.querySelectorAll(".stats-overview-row").length===9');
     const firstStats=await evalJS(browser,'[...document.querySelectorAll(".stats-overview-row .stats-money-cell strong")].map(e=>e.textContent.replace(/\\s/g,""))');
     assert.deepEqual(firstStats,["+86520000₽","+2500₽","+1500₽","+1000₽","0₽","-500₽","-1500₽","-3000₽","-9876543210₽"]);

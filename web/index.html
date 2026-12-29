@@ -1410,9 +1410,7 @@
                     <button id="session-conflict-retry" type="button" class="secondary" data-sync-action="retry" data-i18n="sync.retry" hidden>Retry synchronization</button>
                     <div id="session-finished-preview" aria-label="Game calculation" data-i18n-aria-label="settlement.title" hidden></div>
                     <details class="panel panel-disclosure" id="session-historical-transfers" hidden>
-                        <summary class="panel-title-row"><strong data-i18n="settlement.detailsLink">Calculation details and archive</strong></summary>
-                        <p class="hint" data-i18n="settlement.gameOnlyHint"></p>
-                        <h3 data-i18n="settlement.archiveTitle"></h3>
+                        <summary class="panel-title-row"><strong data-i18n="settlement.archiveTitle">Previously saved transfers (read-only)</strong></summary>
                         <div id="session-historical-transfers-content" role="status"></div>
                     </details>
 
@@ -1496,7 +1494,7 @@ class="results-close-bill-btn"
 						Только просмотр. Войдите как участник, чтобы вносить изменения.
 					</div>
                     <div class="panel" id="session-settlement-panel">
-                        <h3 id="results-section-title" data-i18n="settlement.title">Итоговые переводы</h3>
+                        <h3 id="results-section-title" data-i18n="settlement.title">Итоги игры</h3>
                         <p class="hint" data-i18n="settlement.gameOnlyHint"></p>
                         <div id="settlement-wrap"></div>
                         <details id="historical-transfers">

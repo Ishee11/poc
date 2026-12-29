@@ -4004,6 +4004,7 @@ body[data-screen="blinds"][data-blinds-mode="presentation"] #incompatible-server
 #finished-roster-summary::after { content: "›"; color: var(--muted); font-size: 1.3rem; transform: none; }
 #finished-roster-details[open] > #finished-roster-summary::after { transform: rotate(90deg); }
 .settlement-compact { align-items: start; gap: 10px 18px; }
+.settlement-compact.settlement-balances-only { grid-template-columns: minmax(0, 1fr); }
 .settlement-compact > div { min-width: 0; }
 .settlement-compact h4 { margin: 0 0 6px; font-size: .95rem; }
 .settlement-compact h4 small { font-weight: 400; color: var(--muted); margin-inline-start: 4px; }
