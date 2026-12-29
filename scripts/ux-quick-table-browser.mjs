@@ -406,6 +406,7 @@ try {
   }catch(error){console.log("CDP safe-area override unavailable:",error.message);}
   assert.equal(await evalJS(device,'document.documentElement.scrollWidth <= innerWidth+1'),true);
   await openSheet(device,a);await choose(device,"other");await waitVisible(device,amount);
+  await delay(350); // deliberate typed confirmation, beyond sheet click-through guard
   const oldAttempts=attempts.length,oldCommitted=committed.length;
   await setAmount(device,"0");
   if(await visible(device,confirm))await tap(device,confirm);
@@ -424,6 +425,7 @@ try {
   // Cashout never prefills a speculative amount; entire table shortcut is
   // unavailable while multiple players remain. No zero write before migration.
   await openSheet(device,a);await choose(device,"cashout");await waitVisible(device,amount);
+  await delay(350); // test actual validation, not the preceding sheet tap guard
   assert.equal(await evalJS(device,`document.querySelector(${JSON.stringify(amount)}).value`),"");
   const total=session().total_chips;
   assert.equal(await visible(device,`[data-modal-preset-value="${total}"]`),false,"all-table shortcut must not be presented while multiple players remain");

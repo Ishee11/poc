@@ -152,6 +152,9 @@ try {
   assert.equal(await evalJS(device,'document.querySelector("#modal-form input[name=chips]").value'),"5000");
   await tap(device,"#modal-cancel-btn");
   assert.equal(await evalJS(device,'!document.querySelector(".app").inert'),true);
+  // This is a new deliberate gesture, not a second touch falling through
+  // from the recently dismissed player-action sheet.
+  await delay(350);
   await tap(device,"#session-add-player-btn");
   await until(device,'!!document.querySelector("#modal-form select")', "add player dialog");
   await evalJS(device,'(()=>{const e=document.querySelector("#modal-form select");e.value="__new__";e.dispatchEvent(new Event("change",{bubbles:true}));})()');

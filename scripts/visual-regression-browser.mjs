@@ -294,6 +294,9 @@ try {
     await tap(device,'[data-session-sheet-action="other"]');
     await until(device,'!!document.querySelector("#modal-form input[name=chips]")',"offline custom buy-in preview");
     await enterAmount(device,5000);
+    // Deliberate typed confirmation follows the short sheet click-through
+    // guard. The separate quick-table test exercises the actual rapid taps.
+    await delay(350);
     await evalJS(device,`window.__submitEvidence=[];new MutationObserver(records=>{for(const r of records){if(r.attributeName==='data-submitting')window.__submitEvidence.push({old:r.oldValue,now:r.target.dataset.submitting});}}).observe(document.querySelector('#modal-root'),{attributes:true,attributeOldValue:true,attributeFilter:['data-submitting']})`);
     await tap(device,"#modal-confirm-btn");
     await until(device,`(async()=>{const s=${stateExpr};return s.sessionPendingCount===1&&s.session?.totalChips===40000&&document.getElementById('modal-root').hidden})()`,"one durable local command");
