@@ -598,6 +598,18 @@ function renderSessionHeaderTitle() {
       session.status === "finished" ? t("session.headerFinished") : t("session.headerActive");
 }
 
+const desktopSessionLayout=window.matchMedia("(min-width: 1080px)");
+let disclosureLayoutKey="", disclosureWide=false;
+function syncActiveSessionDisclosure(){
+  const screen=document.getElementById("screen-session"), panel=document.getElementById("operations-panel");
+  if(screen?.dataset.sessionActive!=="true"||!panel)return;
+  const key=JSON.stringify([accountScope(),state.activeSessionId]);
+  if(key===disclosureLayoutKey&&desktopSessionLayout.matches===disclosureWide)return;
+  disclosureLayoutKey=key; disclosureWide=desktopSessionLayout.matches;
+  panel.open=disclosureWide;
+  document.getElementById("session-actions-more")?.removeAttribute("open");
+}
+
 export function renderSession() {
   const session = state.session;
   if (!session) return;
@@ -628,6 +640,11 @@ export function renderSession() {
   const finishActions = document.getElementById("session-finish-actions");
   const isActive = session.status === "active";
   const conflict = isDomainConflict(currentQueueStatus());
+  const workspace=document.getElementById("screen-session");
+  if(workspace) { workspace.dataset.sessionStatus=session.status; workspace.dataset.sessionActive=String(isActive && !tableFrozen() && !session.localStartPending); }
+  syncActiveSessionDisclosure();
+  const rosterCount=document.getElementById("active-roster-count");
+  if(rosterCount) rosterCount.textContent=formatNumber(state.players.length);
 	const canMutate = canMutateCurrentSession();
   const onTable = Number(session.totalChips) || 0;
 
@@ -817,7 +834,10 @@ export function renderOperations(){
   if(historyPage&&!historyEligible()){historyPage=null;historyError="session.historyUnavailable";}
   const recent=state.operations,display=historyPage?.operations||recent,ids=new Set(recent.map(op=>op.id));
   const undo=document.getElementById("session-undo-last-btn"),last=lastReversibleOperation();
-  if(undo){undo.hidden=state.session?.status!=="active"||!canMutateCurrentSession();undo.disabled=!last;undo.title=last?`${operationLabel(last.type)} · ${findPlayerName(last.player_id)} · ${formatNumber(last.chips)}`:"";}
+  if(undo){undo.hidden=state.session?.status!=="active"||!canMutateCurrentSession();undo.disabled=!last;undo.title=last?`${operationLabel(last.type)} · ${findPlayerName(last.player_id)} · ${formatNumber(last.chips)}`:"";
+    const more=document.getElementById("session-actions-more");
+    if(more){more.hidden=undo.hidden;if(more.hidden)more.open=false;}
+  }
   const finished=state.session?.status==="finished",pendingFinish=Boolean(state.session?.localFinishPending);
   count.textContent=historyPage?`${historyPage.total}`:recent.length>=recentLedgerOperations?`${recent.length}+`:String(recent.length);
   const reversedTargets=new Set(display.filter(o=>o.type==="reversal"&&o.reference_id).map(o=>o.reference_id));
@@ -1478,6 +1498,13 @@ function renderPlayerSelect(selectId, players) {
 }
 
 export function initSessionActions() {
+  desktopSessionLayout.addEventListener("change",syncActiveSessionDisclosure);
+  const more=document.getElementById("session-actions-more");
+  document.addEventListener("click",event=>{if(more?.open&&!more.contains(event.target))more.open=false;});
+  document.addEventListener("keydown",event=>{
+    if(event.key==="Escape"&&more?.open){more.open=false;more.querySelector("summary")?.focus({preventScroll:true});}
+  });
+  window.addEventListener("poker-screen-change",()=>{if(more)more.open=false;});
   for(const archiveId of ["historical-transfers", "session-historical-transfers"]) {
     const archive = document.getElementById(archiveId);
     const archiveText = document.getElementById(`${archiveId}-content`);
@@ -1577,7 +1604,14 @@ export function initSessionActions() {
     }
 
     switch (button.id) {
-      case "session-undo-last-btn": { const operation=lastReversibleOperation(); if(operation) await withBusyButton(button,()=>confirmReverse(operation.id)); break; }
+      case "session-undo-last-btn": {
+        const operation=lastReversibleOperation();
+        if(operation){
+          if(more){more.open=false;more.querySelector("summary")?.focus({preventScroll:true});}
+          await withBusyButton(button,()=>confirmReverse(operation.id));
+        }
+        break;
+      }
       case "session-add-player-btn":
         await withDialogButton(button, () => confirmAddPlayer());
         break;

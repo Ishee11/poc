@@ -446,7 +446,8 @@ function createSessionPlayerRow(id) {
     <div class="row-main">
       <div class="row-title player-name-line"><span data-player-name></span><span data-player-rank hidden></span><span data-player-status></span></div>
       <div class="inline-stats">
-        <span data-player-buy-in></span><span data-player-cash-out></span>
+        <span class="session-roster-amount"><span class="session-roster-amount-label" data-player-buy-in-label></span> <span data-player-buy-in></span></span>
+        <span class="session-roster-amount"><span class="session-roster-amount-label" data-player-cash-out-label></span> <span data-player-cash-out></span></span>
         <span data-player-profit></span><span data-player-pending hidden></span>
       </div>
     </div>
@@ -460,6 +461,8 @@ function createSessionPlayerRow(id) {
   return { row, rebuy, cashOut, rankMarkup: "",
     name: row.querySelector("[data-player-name]"),
     rank: row.querySelector("[data-player-rank]"),
+    buyInLabel: row.querySelector("[data-player-buy-in-label]"),
+    paidLabel: row.querySelector("[data-player-cash-out-label]"),
     buyIn: row.querySelector("[data-player-buy-in]"),
     paid: row.querySelector("[data-player-cash-out]"),
     profit: row.querySelector("[data-player-profit]"),
@@ -482,8 +485,10 @@ function updateSessionPlayerRow(view, player, actionMode, settlement, pendingCou
     view.rank.hidden = !rankMarkup;
     view.rankMarkup = rankMarkup;
   }
-  updateText(view.buyIn, `${t("common.buyIn")}: ${formatNumber(player.buy_in)}`);
-  updateText(view.paid, `${t("common.cashOut")}: ${formatNumber(player.cash_out)}`);
+  updateText(view.buyInLabel, `${t("common.buyIn")}:`);
+  updateText(view.paidLabel, `${t("common.cashOut")}:`);
+  updateText(view.buyIn, formatNumber(player.buy_in));
+  updateText(view.paid, formatNumber(player.cash_out));
   view.profit.hidden = !Number.isSafeInteger(profit);
   updateText(view.profit, Number.isSafeInteger(profit)?`${t("common.profit")}: ${formatMinorMoney(profit, state.session?.currency)}`:"");
   view.profit.className = profitTone(profit);

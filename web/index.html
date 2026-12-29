@@ -1159,6 +1159,7 @@
                             <div id="admin-account-empty" class="hint" hidden data-i18n="adminOwnership.empty">No accounts found.</div>
                         </section>
                         <div class="account-footer-actions" id="account-footer-actions" hidden>
+                            <button type="button" class="secondary" id="account-offline-preflight-btn" data-i18n="sync.preflight">Offline readiness</button>
                             <button
                                 type="button"
                                 class="secondary"
@@ -1367,6 +1368,7 @@
                         </button>
                     </div>
 
+                    <div class="session-active-roster-heading" role="heading" aria-level="2"><span data-i18n="session.players">Players</span><small id="active-roster-count"></small></div>
                     <div class="actions" id="session-player-actions">
                         <button
                             type="button"
@@ -1386,11 +1388,23 @@
                             </span>
                         </button>
                     </div>
-                        <button type="button" id="session-undo-last-btn" class="secondary session-undo-last-btn" hidden data-i18n="session.undoLast">Undo last</button>
+                        <details id="session-actions-more" class="session-actions-more" hidden>
+                            <summary data-i18n-aria-label="session.moreActions" aria-label="More actions">···</summary>
+                            <div class="session-actions-popup">
+                                <button type="button" id="session-undo-last-btn" class="secondary session-undo-last-btn" hidden data-i18n="session.undoLast">Undo last</button>
+                            </div>
+                        </details>
                     </div>
 
                     <details class="panel session-players-panel" id="finished-roster-details" open>
                         <summary id="finished-roster-summary" data-i18n="settlement.rosterDetails" hidden>Player details</summary>
+                        <div class="session-roster-columns" aria-hidden="true">
+                            <div class="session-roster-column-group">
+                                <span data-i18n="session.player">Player</span>
+                                <div><span data-i18n="common.buyIn">Buy in</span><span data-i18n="common.cashOut">Cash out</span></div>
+                            </div>
+                            <span data-i18n="session.actionColumn">Action</span>
+                        </div>
                         <div id="players-wrap"></div>
                     </details>
                     <button id="session-conflict-retry" type="button" class="secondary" data-sync-action="retry" data-i18n="sync.retry" hidden>Retry synchronization</button>
