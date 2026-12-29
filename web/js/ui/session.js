@@ -35,7 +35,7 @@ import {
   readSessionSnapshot,
 } from "../scoped-local-db.js";
 import { scopedClient, currentScopeUsable, readViewCache, writeViewCache, rememberLocalPlayer, readLocalPlayerCatalog, markLocalStorageFailure, storageMayContainCommands } from "../scoped-local-db.js";
-import { canQueueOffline, gameWritesSupported, accountScope, hasOfflineGrant, expectedAccount } from "../offline-identity.js";
+import { canQueueOffline, gameWritesSupported, accountScope, hasOfflineGrant, expectedAccount, readOfflineGrant } from "../offline-identity.js";
 import {
   ERROR_KINDS,
   createRequestId,
@@ -70,7 +70,7 @@ import { state } from "../state.js";
 import {readBuyInNominal,saveBuyInNominal,readLastSessionIntent,saveLastSessionIntent,noteSessionIntentAck,
   resolveSessionIntentOperation,noteSessionIntentUndone,lastIntentReceiptRemaining,quickBuyGuard,quickBuyKey,QUICK_BUY_FEEDBACK_MS,
   makePointerIntentGate,makeSpatialQuickIntentGuard} from "../session-workflow.js";
-import { deriveSyncUIStatus, SYNC_UI_STATUSES } from "../sync-status.js";
+import { deriveSyncUIStatus, SYNC_UI_STATUSES, quietActiveTableSync } from "../sync-status.js";
 import { shouldUseLocalFirstSessionWrites } from "../rollout.js";
 import {
   describeError,
@@ -866,7 +866,12 @@ export function renderSessionSyncStatus() {
 
   const clean = Boolean(queue) && status.kind === SYNC_UI_STATUSES.ONLINE_FRESH;
   const cached = clean && state.sessionDataSource !== "server";
-  indicator.hidden = clean && !cached;
+  const grant=readOfflineGrant();
+  const routine=quietActiveTableSync(state,{
+    onSessionScreen:document.body.dataset.screen==="session",online:navigator.onLine!==false,
+    scopeUsable:currentScopeUsable(),grantExpiring:grant&&grant.expires-Date.now()<2*3600000,
+  });
+  indicator.hidden = clean && !cached || routine;
   indicator.dataset.syncStatus = cached ? "offline_clean" : queue || localUnavailable ? status.kind : "unknown";
   label.textContent = showConflict ? t("sync.conflictCount", {count: queue.blockedCount})
     : cached ? t("sync.savedData")

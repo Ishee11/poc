@@ -38,6 +38,7 @@ import { currentUserFromResult } from "./network-contract.js";
 import { SESSION_REPLAY_REQUEST_EVENT } from "./session-projection.js";
 import { resolveLocalFirstSessionWrites } from "./rollout.js";
 import { state } from "./state.js";
+import { quietActiveTableSync } from "./sync-status.js";
 import {
   beginTelegramAuthAttempt,
   clearTelegramAuthAttempt,
@@ -134,7 +135,9 @@ function renderGlobalSync() {
   bar.dataset.compact=String(clean);
   // Healthy state occupies no persistent UI. Readiness remains in Profile
   // and is also available directly whenever this warning bar returns.
-  if(clean){bar.hidden=true;return;}
+  if(clean||quietActiveTableSync(state,{
+    onSessionScreen,online:navigator.onLine!==false,scopeUsable:currentScopeUsable(),grantExpiring,
+  })){bar.hidden=true;return;}
   if(state.localStorageLossDetected) label.textContent=ru("Локальная база изменилась. Старые записи могут быть утрачены; ввод приостановлен.","Local database changed. Previous entries may be lost; writes paused.");
   else if(frozen) label.textContent=t("sync.globalStorageFrozen");
   else if(state.localRuntimeStatus!=="available") label.textContent=ru("Офлайн-хранилище не готово","Offline storage not ready");

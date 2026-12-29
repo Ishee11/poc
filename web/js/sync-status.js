@@ -49,3 +49,27 @@ export function deriveSyncUIStatus({
         : null,
   });
 }
+
+// A recently verified, writable, local-first table does not need to insert
+// and remove whole layout bands for ordinary successful replay. The ledger
+// still displays every pending operation; this predicate only removes
+// redundant routine indicators. Real offline/retry/storage/authorization or
+// stale-view signals never take this path.
+export function quietActiveTableSync(state, {
+  onSessionScreen=false,
+  online=false,
+  scopeUsable=false,
+  grantExpiring=false,
+  now=Date.now(),
+}={}) {
+  if(!onSessionScreen||!online||!scopeUsable||grantExpiring||
+    state?.session?.status!=="active"||state.session.localStartPending||state.session.localFinishPending||
+    !state.replayIdentityVerified||state.apiReachable!==true||
+    state.localRuntimeStatus!=="available"||state.localStorageLossDetected||
+    !state.outboxQueueKnown||state.sessionRefreshStatus==="failed")return false;
+  const confirmed=Date.parse(state.sessionLastConfirmedAt||"");
+  if(!Number.isFinite(confirmed)||confirmed>now||now-confirmed>45_000)return false;
+  const queue=state.outboxSessionStatuses;
+  if(!Array.isArray(queue)||queue.some(row=>row.frozen||row.blockedCount||row.nextAttemptAt))return false;
+  return true;
+}

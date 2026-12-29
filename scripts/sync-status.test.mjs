@@ -59,3 +59,24 @@ test("exposes recovery actions only when they can help", () => {
   );
   assert.equal(status({ isOnline: false, pendingCount: 2 }).action, null);
 });
+
+import { quietActiveTableSync } from "../web/js/sync-status.js";
+test("routine table replay does not add volatile status rows; failures remain visible",()=>{
+  const now=Date.parse("2026-12-29T08:00:00Z");
+  const conditions={onSessionScreen:true,online:true,scopeUsable:true,now};
+  const base={session:{status:"active"},replayIdentityVerified:true,apiReachable:true,localRuntimeStatus:"available",outboxQueueKnown:true,
+    sessionRefreshStatus:"fresh",sessionLastConfirmedAt:new Date(now-300).toISOString(),
+    outboxSessionStatuses:[{pendingCount:1,blockedCount:0,frozen:false,nextAttemptAt:null}]};
+  assert.equal(quietActiveTableSync(base,conditions),true);
+  assert.equal(quietActiveTableSync({...base,sessionRefreshStatus:"pending"},conditions),true);
+  for(const flags of [{online:false},{scopeUsable:false},{grantExpiring:true},{onSessionScreen:false}]){
+    assert.equal(quietActiveTableSync(base,{...conditions,...flags}),false,JSON.stringify(flags));
+  }
+  for(const change of [{apiReachable:false},{localRuntimeStatus:"frozen"},{localStorageLossDetected:true},{replayIdentityVerified:false},
+    {outboxQueueKnown:false},{sessionRefreshStatus:"failed"},{sessionLastConfirmedAt:new Date(now-46_000).toISOString()},
+    {session:{status:"active",localStartPending:true}},{session:{status:"finished"}},
+    {outboxSessionStatuses:[{frozen:true}]},{outboxSessionStatuses:[{blockedCount:1}]},
+    {outboxSessionStatuses:[{pendingCount:1,nextAttemptAt:new Date(now+1000).toISOString()}]}]){
+    assert.equal(quietActiveTableSync({...base,...change},conditions),false,JSON.stringify(change));
+  }
+});
