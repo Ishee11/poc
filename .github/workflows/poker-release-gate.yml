@@ -1,0 +1,58 @@
+name: Verify Poker release source (internal)
+on:
+  workflow_call:
+    inputs:
+      phase:
+        required: true
+        type: string
+    outputs:
+      tree:
+        value: ${{ jobs.gate.outputs.tree }}
+      schema:
+        value: ${{ jobs.gate.outputs.schema }}
+permissions: {}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions: { contents: read, actions: read }
+    outputs:
+      tree: ${{ steps.verify.outputs.tree }}
+      schema: ${{ steps.verify.outputs.schema }}
+    steps:
+      - name: Require latest protected branch commit and its actual green push CI
+        id: verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PHASE: ${{ inputs.phase }}
+        run: |
+          set -euo pipefail
+          case "$PHASE:$GITHUB_REF" in dev:refs/heads/dev|prod:refs/heads/master) ;; *) exit 1 ;; esac
+          test "$GITHUB_REPOSITORY" = Ishee11/poc
+          [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
+          b=${GITHUB_REF#refs/heads/}
+          endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=$b&head_sha=$GITHUB_SHA&per_page=5"
+          green=false
+          for i in {1..90}; do
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$b" --jq .object.sha)" = "$GITHUB_SHA"
+            r=$(gh api "$endpoint" | jq --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" --arg b "$b" '
+              [.workflow_runs[] | select(.event=="push" and .head_repository.full_name==$repo and .head_branch==$b and .head_sha==$sha)] | max_by(.id)')
+            if [ "$(jq -r '.status' <<<"$r")" = completed ]; then
+              test "$(jq -r .conclusion <<<"$r")" = success
+              id=$(jq -r .id <<<"$r")
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" |
+                jq -e '([.jobs[]|select(.conclusion=="success")|.name]) as $passed |
+                  (["lint","test","web-check","release-contract"] - $passed | length)==0' >/dev/null
+              green=true; break
+            fi
+            sleep 10
+          done
+          test "$green" = true
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)
+          schema=$(gh api "repos/$GITHUB_REPOSITORY/git/trees/$tree?recursive=1" | jq -er '
+            if .truncated then error("truncated git tree") else .tree[] |
+             select(.type=="tree" and .path=="internal/infra/postgres/migrations") | .sha end')
+          [[ $tree =~ ^[0-9a-f]{40}$ && $schema =~ ^[0-9a-f]{40}$ ]]
+          printf 'tree=%s\nschema=%s\n' "$tree" "$schema" >> "$GITHUB_OUTPUT"
