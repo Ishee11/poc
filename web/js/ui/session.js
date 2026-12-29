@@ -1687,9 +1687,14 @@ export function initSessionActions() {
       clearTimeout(releaseGestureTimer);releaseGestureTimer=setTimeout(releaseTableGestureGeometry,0);
     }
   },true);
+  const resetTableGesture=()=>{tablePointerGate.reset();releaseTableGestureGeometry();};
   window.addEventListener("poker-screen-change",()=>{
-    if(document.body.dataset.screen!=="session"){tablePointerGate.reset();releaseTableGestureGeometry();}
+    if(document.body.dataset.screen!=="session")resetTableGesture();
   });
+  // Some browser/OS interruptions end input without dispatching pointerup.
+  // Do not retain obsolete pointer identity or a hidden placeholder.
+  window.addEventListener("blur",resetTableGesture);
+  document.addEventListener("visibilitychange",()=>{if(document.hidden)resetTableGesture();});
   const more=document.getElementById("session-actions-more");
   document.addEventListener("click",event=>{if(more?.open&&!more.contains(event.target))more.open=false;});
   document.addEventListener("keydown",event=>{
