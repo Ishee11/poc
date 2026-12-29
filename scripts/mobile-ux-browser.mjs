@@ -125,7 +125,17 @@ try {
   assert.equal(count,7,`only ${count} complete player cards at 390×844`);
   assert.equal(await evalJS(device,'getComputedStyle(document.getElementById("session-open-results-btn")).display==="none"'),true,"standalone calculations button should be hidden during active play");
   await openTableMenu();
-  assert.equal(await evalJS(device,'[...document.querySelectorAll("#session-actions-more > summary, #session-add-player-btn, #session-buy-in-default-btn")].every(e=>{const r=e.getBoundingClientRect();return Math.min(r.width,r.height)>=44})'),true);
+  // Hover translates a menu button by up to 1px over 180ms; Chromium may
+  // report 43.9999px during that fractional transform. As in the design
+  // system test, settle the finite animation, never weaken the 44px target.
+  const menuTargets=await evalJS(device,`(async()=>{
+    await document.fonts.ready;const nodes=[...document.querySelectorAll("#session-actions-more > summary, #session-add-player-btn, #session-buy-in-default-btn")];
+    const frame=()=>new Promise(requestAnimationFrame);await frame();await frame();
+    const finite=nodes.flatMap(e=>e.getAnimations()).filter(a=>a.effect&&Number.isFinite(a.effect.getTiming().iterations));
+    await Promise.allSettled(finite.map(a=>a.finished));await frame();await frame();
+    return nodes.map(e=>{const r=e.getBoundingClientRect();return {id:e.id||e.tagName,w:r.width,h:r.height}});
+  })()`);
+  assert.ok(menuTargets.length===3&&menuTargets.every(({w,h})=>Math.min(w,h)>=44),"Actual menu touch target sizes: "+JSON.stringify(menuTargets));
   await tap(device,"#session-actions-more > summary");
   await until(device,'!document.querySelector("#session-actions-more").open',"table actions closed");
   // The last-record banner refers only to the user's new writes. Historical
