@@ -93,7 +93,7 @@ import {
 import { renderPlayers,loadPlayerDetail } from "./player.js";
 
 const commitLocalSessionCommand = createSingleFlightCommitter(
-  async ({ kind, sessionId, playerId, chips, requestId, playerName, newPlayer, requireInGame = false }) => {
+  async ({ kind, sessionId, playerId, chips, requestId, playerName, newPlayer, requireInGame = false, requireFullRemainder = false }) => {
     const serialized = kind === "buy_in"
       ? serializeBuyInCommand({ sessionId, playerId, chips, requestId })
       : serializeCashOutCommand({ sessionId, playerId, chips, requestId });
@@ -118,6 +118,9 @@ const commitLocalSessionCommand = createSingleFlightCommitter(
 
       if(requireInGame&&!currentSnapshot.players.some(p=>playerId===String(p.player_id||p.id)&&p.in_game))
         throw new LocalProjectionError("player_not_in_game","Player is no longer in the game");
+      if(requireFullRemainder && (Number(currentSnapshot.session?.totalChips)!==chips ||
+        currentSnapshot.players.filter(p=>p.in_game).length!==1))
+        throw new LocalProjectionError("cashout_remainder_changed","Visible table remainder has changed");
       const createCommand = newPlayer
         ? lifecycleCommand("create_player", sessionId, sequence, { client_id: playerId, name: playerName }, createPlayerRequestId, createdAt)
         : null;
@@ -1732,7 +1735,19 @@ export function initSessionActions() {
       case "session-undo-last-btn": {
         const {intent,operation}=currentLastIntent();
         if(pendingUndoEligibility(operation)&&intent?.entries[0].requestId===button.dataset.requestId){
-          await withBusyButton(button,()=>confirmReverse(operation.id));
+          await withBusyButton(button,async()=>{
+            if(operation.sync_status==="pending"){
+              const scope=accountScope(),sessionId=state.activeSessionId;
+              try {
+                const context=await scopedClient(scope).readReverseTargetContext(sessionId);
+                if(scope!==accountScope()||sessionId!==state.activeSessionId||
+                  classifyReverseTarget(context.snapshot,context.commands,operation.id).kind!==REVERSE_TARGET_KINDS.PENDING_UNSENT){
+                  renderLastSessionIntent();showNotice(t("notice.reverseWaitingForSync"),"info");return;
+                }
+              }catch{showNotice(t("error.reverseUnavailable"),"info");return;}
+            }
+            await confirmReverse(operation.id);
+          });
         }else renderLastSessionIntent();
         break;
       }
@@ -2207,7 +2222,7 @@ async function confirmPlayerCashOut(playerId) {
         min: "1",
         max: String(maxChips),
         required: true,
-        presets:solePlayer?[{value:String(maxChips),label:t("modal.cashOutMaximum",{chips:formatNumber(maxChips)})}]:[],
+        presets:solePlayer&&useLocalFirst?[{value:String(maxChips),label:t("modal.cashOutMaximum",{chips:formatNumber(maxChips)})}]:[],
         value: "",
         placeholder: t("session.chips"),
       },
@@ -2216,7 +2231,10 @@ async function confirmPlayerCashOut(playerId) {
       if (state.activeSessionId !== sessionId || audience !== sessionAudience() || route!==window.location.pathname || !canMutateCurrentSession() ||
         !state.players.some(p=>String(p.player_id||p.id)===playerId&&p.in_game)) return false;
       const chips = Number(confirmedValues.chips);
-      if(solePlayer&&chips===maxChips&&state.players.filter(p=>p.in_game).length!==1)return false;
+      const fullRemainder=solePlayer&&useLocalFirst&&chips===maxChips;
+      if(fullRemainder&&(state.players.filter(p=>p.in_game).length!==1||Number(state.session.totalChips)!==maxChips)){
+        showNotice(t("notice.gameDataNotConfirmed"),"info");return false;
+      }
       if (!playerId || !Number.isSafeInteger(chips) || chips <= 0) {
         showNotice(t("notice.selectPlayerAndChips"), "error");
         return false;
@@ -2245,7 +2263,7 @@ async function confirmPlayerCashOut(playerId) {
           kind: "cash_out",
           sessionId,
           playerId,
-          chips, requestId,
+          chips, requestId,requireInGame:true,requireFullRemainder:fullRemainder,
         });
         return true;
       } catch (error) {
