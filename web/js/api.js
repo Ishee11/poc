@@ -33,6 +33,7 @@ const player = value => record(value) && id(value.player_id) && typeof value.nam
 // existing value on reads without allowing a new zero-blind game.
 const sessionBase = value => record(value) && id(value.session_id) && sessionStatus(value.status) &&
   positive(value.chip_rate) && nonnegative(value.big_blind) && currency(value.currency) &&
+  (value.default_buy_in_chips == null || positive(value.default_buy_in_chips)) &&
   optionalTime(value.started_occurred_at) && optionalTime(value.finished_occurred_at);
 const sessionRow = value => sessionBase(value) && timestamp(value.created_at) &&
   optionalTime(value.finished_at) && nonnegative(value.total_buy_in) && nonnegative(value.total_cash_out);
@@ -137,6 +138,11 @@ function validWriteResponse(path, result, options) {
       case "/expenses/close":
         // These endpoints intentionally acknowledge with HTTP 200 and no body.
         return result.text === "" && result.body === null;
+      case "/sessions/start-with-buy-in": {
+        const requested = JSON.parse(options.body);
+        return record(result.body) && id(result.body.session_id) &&
+          positive(result.body.default_buy_in_chips) && result.body.default_buy_in_chips === requested.default_buy_in_chips;
+      }
       case "/sessions/start": return record(result.body) && id(result.body.session_id);
       case "/players": return record(result.body) && id(result.body.player_id);
       case "/operations/buy-in":
@@ -309,18 +315,26 @@ function rid() {
 
 // ===== sessions =====
 
-export function startSession({ sessionId, chipRate, bigBlind, currency, requestId, expectedAccount, offlineV1, occurredAt }) {
-  return request("/sessions/start", {
+export async function startSession({ sessionId, chipRate, bigBlind, defaultBuyInChips, currency, requestId, expectedAccount, offlineV1, occurredAt }) {
+  // A pre-upgrade backend silently ignores extra JSON fields on /sessions/start.
+  // Never send a chosen nominal there, even during a downgrade or partial rollout.
+  const explicit = defaultBuyInChips !== undefined;
+  const result = await request(explicit ? "/sessions/start-with-buy-in" : "/sessions/start", {
     method: "POST", expectedAccount, offlineV1,
     body: JSON.stringify({
       client_id: sessionId || undefined,
       chip_rate: chipRate,
       big_blind: bigBlind,
+      default_buy_in_chips: defaultBuyInChips,
       currency,
       request_id: requestId || rid(),
       occurred_at: offlineV1 ? occurredAt : undefined,
     }),
   });
+  if (explicit && (result.status === 404 || result.status === 405)) {
+    return { ...result, ok: false, errorKind: ERROR_KINDS.RETRYABLE_HTTP };
+  }
+  return result;
 }
 
 export function finishSession({ sessionId, requestId, expectedAccount, offlineV1, occurredAt }) {

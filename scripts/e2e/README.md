@@ -12,7 +12,9 @@ Exercises the shipped frontend, including service worker and IndexedDB:
 - real offline browser reload after a local rebuy, with the amount and the queue preserved;
 - withholding replay on servers missing the offline protocol capability, then passive recovery without a new network event;
 - lost HTTP response after the server commits: identical request ID on retry, one effect;
-- offline start, player creation, buy-in, cash-out and finish, followed by ordered reconciliation;
+- offline start (100 big blinds by default), player creation, buy-in, cash-out and finish, followed by ordered reconciliation;
+- an older backend missing the explicit buy-in endpoint returns 404: the chosen amount and queue are preserved until upgrade, without falling back to the legacy create route;
+- a real IndexedDB upgrade preserves the earlier queue and prevents a stale v2 client from replaying new-format commands;
 - stable client-generated player and session IDs, matching final ledger and balance;
 - reads timing out while other endpoints respond;
 - spaced retries after HTTP 503; account B never sees or applies account A's pending
@@ -31,7 +33,9 @@ then `bash scripts/e2e/run-real-offline-ledger.sh`. This builds the Go applicati
 from the current checkout, starts a **new disposable rootless** PostgreSQL and
 application container with a loopback-only browser endpoint, registers a
 synthetic user, installs the PWA from the lobby, completes a game offline,
-reloads and checks the real PostgreSQL ledger after reconnection. No existing
+reloads and checks the real PostgreSQL ledger after reconnection. It also checks
+that an explicit buy-in survives blind edits and is prefilled on a second device
+(simulated by a fresh Chromium context with only the auth cookie). No existing
 containers, credentials or application database are reused.
 
 ## Weak-network hardening regression

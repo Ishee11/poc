@@ -1,6 +1,8 @@
 // Optional offline-first browser regression. Launch via run-offline-ledger.sh.
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import {fillStartBuyIn} from './start-buy-in.mjs';
+import {testBuyInStorageUpgrade} from './buy-in-storage-upgrade.mjs';
 import {assertConflictVisualProbe} from '../test-support/conflict-visual.mjs';
 const dir = process.argv[2];
 const port = (await fs.readFile(dir + '/mock-port', 'utf8')).trim();
@@ -117,6 +119,7 @@ try {
   await until(
       '(async()=>{let s=' + stateExpr + ';return s.sessionDataSource===\'server\' && s.authChecked})()');
   await until('!!navigator.serviceWorker.controller');
+  await testBuyInStorageUpgrade(ev);
   await mode('slow-session');
   const warm = await ev(
       '(async()=>{const {openSession}=await import(\'/static/js/ui/session.js\');let t=performance.now();await openSession(\'fixture-session\',{replace:true});return performance.now()-t})()');
@@ -204,7 +207,8 @@ try {
   await until('document.body.dataset.screen===\'lobby\'');
   await gameClock(times.start);
   await click('#start-session-toggle');
-  await modal({chip_rate: '1', big_blind: '100'});
+  await fillStartBuyIn({ev, until});
+  await modal({chip_rate: '1'});
   await stateIs(
       's.session?.status===\'active\'&&s.session.id!==\'fixture-session\'&&s.sessionPendingCount===1');
   s = await getState();
@@ -213,7 +217,9 @@ try {
   console.log('Local session', sid);
   await gameClock(times.buy);
   await click('#session-add-player-btn');
-  await modal({player_id: '__new__', name: 'Offline fixture', chips: '1000'});
+  await until("!!document.querySelector('#modal-form [name=chips]')");
+  assert.equal(await ev("document.querySelector('#modal-form [name=chips]').value"), '1000');
+  await modal({player_id: '__new__', name: 'Offline fixture'});
   await stateIs('s.session?.totalChips===1000&&s.players.length===1');
   s = await getState();
   if (s.total !== 1000 || s.players.length !== 1) throw Error('local add failed');
@@ -236,8 +242,16 @@ try {
   assert.equal(await ev('document.getElementById("workspace-game-time-note").hidden'),false);
   await gameClock(null);
   console.log('All offline lifecycle commands', s.pending, s.status);
-  await mode('fast');
+  // A backend from before custom table defaults supports offline v1, but
+  // would ignore an unfamiliar payload on /start. Never degrade to that path.
+  await mode('legacy-buyin');
   await net(false);
+  await ev("window.dispatchEvent(new Event('online'))");
+  const legacyBuyIn = await statsUntil(x => x.attempts.some(a => a.mode === 'legacy-buyin' && a.path.endsWith('/sessions/start-with-buy-in')));
+  assert.ok(!legacyBuyIn.sessions[sid], '404 on the versioned create cannot create a table on an older backend');
+  assert.equal(await stateIs('s.sessionPendingCount===5 && s.session.defaultBuyInChips===1000'),true);
+  assert.ok(!legacyBuyIn.attempts.some(a => a.mode === 'legacy-buyin' && a.path.endsWith('/sessions/start')), 'never retry without the nominal');
+  await mode('fast');
   await ev('window.dispatchEvent(new Event(\'online\'))');
   await until(
       '(async()=>{const s=' + stateExpr +
@@ -246,7 +260,7 @@ try {
   stats = await (await fetch(base + '/__stats')).json();
   console.log('Server confirmed local player, both ledger rows and final totals.');
   const expected =
-      ['/sessions/start', '/players', '/operations/buy-in', '/operations/cash-out', '/sessions/finish'];
+      ['/sessions/start-with-buy-in', '/players', '/operations/buy-in', '/operations/cash-out', '/sessions/finish'];
   const accepted = stats.attempts.filter(x => x.mode === 'fast' && x.rid !== Object.keys(stats.requests)[0]);
   if (JSON.stringify(accepted.map(x => x.path)) !== JSON.stringify(expected.map(p => '/offline/v1' + p)))
     throw Error('Replay order mismatch');
@@ -254,6 +268,7 @@ try {
       stats.ops[sid]?.length !== 2 || stats.players[pid]?.player_id !== pid ||
       !stats.ops[sid].every(o => o.player_id === pid))
     throw Error('lifecycle server mismatch');
+  assert.equal(stats.sessions[sid].default_buy_in_chips, 1000, 'replayed session saved the chosen buy-in');
   assert.equal(stats.sessions[sid].started_occurred_at,times.start);
   assert.equal(stats.sessions[sid].finished_occurred_at,times.finish);
   assert.equal(stats.sessions[sid].created_at,'2026-12-29T00:00:00Z');

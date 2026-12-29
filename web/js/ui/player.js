@@ -549,7 +549,7 @@ export function renderPlayers() {
   }
 
   const mutable=state.session?.status==="active" && canMutateCurrentSession();
-  const nominal=readBuyInNominal(accountScope(),state.activeSessionId);
+  const nominal=readBuyInNominal(accountScope(),state.activeSessionId,state.session);
   const roster = state.players.filter(player=>playerId(player)),byId=new Map(roster.map(p=>[playerId(p),p]));
   list.order=list.order.filter(id=>byId.has(id));
   for(const player of roster)if(!list.order.includes(playerId(player)))list.order.push(playerId(player));

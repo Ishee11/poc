@@ -38,6 +38,7 @@ import { currentUserFromResult } from "./network-contract.js";
 import { SESSION_REPLAY_REQUEST_EVENT } from "./session-projection.js";
 import { resolveLocalFirstSessionWrites } from "./rollout.js";
 import { state } from "./state.js";
+import { standardBuyInForBlind } from "./session-workflow.js";
 import { quietActiveTableSync } from "./sync-status.js";
 import {
   beginTelegramAuthAttempt,
@@ -212,7 +213,7 @@ function exportableCommand(command) {
   // raw response bodies, private app state, or other users' records.
   const pick=(value,keys)=>Object.fromEntries(keys.filter(k=>Object.hasOwn(value||{},k)).map(k=>[k,value[k]]));
   return {...pick(command,["session_id","request_id","kind","sequence","created_at","status","attempts","last_attempt_at","last_error_kind"]),
-    payload:pick(command.payload,["session_id","request_id","client_id","player_id","name","chips","target_operation_id","chip_rate","big_blind","currency"])};
+    payload:pick(command.payload,["session_id","request_id","client_id","player_id","name","chips","target_operation_id","chip_rate","big_blind","default_buy_in_chips","currency"])};
 }
 async function openOfflinePreflight() {
   const scope=accountScope();if(!currentScopeUsable()||!scope.startsWith("account:"))return;
@@ -276,7 +277,7 @@ return createOutboxReplay({
     let result = await sendPersistedCommand(command, expectedAccount(),
       { startSession, createPlayer, finishSession, buyIn, cashOut, reverseOperation },
       { timestampVersion: state.serverOfflineTimestampVersion });
-    if (result.status === 404 && !result.body?.error) {
+    if (result.status === 404 && !result.body?.error && !(command.kind === "start_session" && command.payload?.default_buy_in_chips !== undefined)) {
       // Old deployment has no versioned routes. Keep the command intact.
       state.serverOfflineVersion = 0;
       state.serverOfflineTimestampVersion = null;
@@ -417,6 +418,7 @@ async function bootstrapApplication() {
 
 
         const currency = defaultCurrency();
+        const initialBlind = defaultStartNumber("big_blind", 1);
         const values = await openModal({
           title: t("modal.startTitle"),
           confirmText: t("lobby.startSession"),
@@ -426,7 +428,7 @@ async function bootstrapApplication() {
               name: "chip_rate",
               label: t("lobby.chipRate", { currencySymbol: currencySymbol() }),
               type: "number",
-              min: 1,
+              min: 1, max: Number.MAX_SAFE_INTEGER, required: true,
               value: defaultStartNumber("chip_rate", 1),
             },
             {
@@ -434,7 +436,16 @@ async function bootstrapApplication() {
               label: t("lobby.bigBlind"),
               type: "number",
               min: 1,
-              value: defaultStartNumber("big_blind", 1),
+              max: Number.MAX_SAFE_INTEGER,
+              required: true,
+              value: initialBlind,
+            },
+            {
+              name: "default_buy_in_chips",
+              label: t("lobby.defaultBuyIn"),
+              type: "number", min: 1, max: Number.MAX_SAFE_INTEGER, required: true,
+              value: standardBuyInForBlind(initialBlind) ?? "",
+              suggestFrom: { name: "big_blind", calculate: standardBuyInForBlind },
             },
           ],
         });
@@ -442,19 +453,24 @@ async function bootstrapApplication() {
 
         const chipRate = Number(values.chip_rate);
         const bigBlind = Number(values.big_blind);
-        if (!Number.isFinite(chipRate) || chipRate <= 0) {
+        const defaultBuyInChips = Number(values.default_buy_in_chips);
+        if (!Number.isSafeInteger(chipRate) || chipRate <= 0) {
           showNotice(t("notice.validChipRate"), "error");
           return;
         }
-        if (!Number.isFinite(bigBlind) || bigBlind <= 0) {
+        if (!Number.isSafeInteger(bigBlind) || bigBlind <= 0) {
           showNotice(t("notice.validBigBlind"), "error");
           return;
         }
 
+        if (!Number.isSafeInteger(defaultBuyInChips) || defaultBuyInChips <= 0) {
+          showNotice(t("notice.validDefaultBuyIn"), "error");
+          return;
+        }
         if (!gameWritesSupported()) return;
         if (state.authUser && canQueueOffline() && currentScopeUsable() && state.localFirstSessionWritesEnabled && state.localRuntimeStatus === "available") {
           try {
-            await startLocalSession({ chipRate, bigBlind, currency });
+            await startLocalSession({ chipRate, bigBlind, defaultBuyInChips, currency });
             showNotice(t("notice.sessionStarted"), "success");
           } catch (error) {
             console.error(error);
@@ -466,7 +482,7 @@ async function bootstrapApplication() {
           showNotice(ru("Нельзя начать новую игру без надёжного локального хранилища. Проверьте готовность к офлайну.","Cannot start a new game without reliable local storage. Check offline readiness."),"error");
           return;
         }
-        const res = await startSession({ chipRate, bigBlind, currency });
+        const res = await startSession({ chipRate, bigBlind, defaultBuyInChips, currency });
         if (!res.ok || !res.body?.session_id) {
           showNotice(describeError(res, t("error.failedStartSession")), "error");
           return;

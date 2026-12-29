@@ -101,3 +101,22 @@ test("journal operation keeps its identity after acknowledgement",()=>{
   assert.equal(resolveSessionIntentOperation(acknowledged,[op]),op,"acknowledgement preserves journal identity");
   assert.equal(noteSessionIntentUndone(scope,table,op),true);
 });
+
+test("the creation suggestion is 100 whole big blinds and fits a safe chip count", async () => {
+  const {standardBuyInForBlind} = await import("../web/js/session-workflow.js");
+  assert.equal(standardBuyInForBlind("50"), 5000);
+  const limit = Math.floor(Number.MAX_SAFE_INTEGER / 100);
+  assert.equal(standardBuyInForBlind(limit), limit * 100);
+  for (const x of [limit + 1, 0, -5, "", 1.5, Infinity, NaN]) assert.equal(standardBuyInForBlind(x), null);
+});
+
+test("shared session default, explicit personal override, and legacy session stay independent", () => {
+  const game = {id:"new-500", defaultBuyInChips:500, bigBlind:50};
+  assert.equal(readBuyInNominal("account:A", game.id, game), 500);
+  assert.equal(readBuyInNominal("account:B", game.id, game), 500);
+  saveBuyInNominal("account:A", game.id, 1000);
+  assert.equal(readBuyInNominal("account:A", game.id, game), 1000);
+  assert.equal(readBuyInNominal("account:B", game.id, game), 500);
+  assert.equal(readBuyInNominal("account:A", "other", game), null);
+  assert.equal(readBuyInNominal("account:A", "old", {id:"old", bigBlind:50}), null);
+});

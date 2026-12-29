@@ -1,5 +1,8 @@
 export const LOCAL_DB_NAME = "poker-session-local";
-export const LOCAL_DB_VERSION = 2;
+// Version fence: a v2 tab strips the nominal from new session starts during replay.
+// Keep the same database, stores, account identity and queue. Older handles close
+// on versionchange and must not reopen v3 to claim or acknowledge new commands.
+export const LOCAL_DB_VERSION = 3;
 export const LOCAL_RUNTIME_CHANGE_EVENT = "poker-local-runtime-change";
 
 // Only an intact snapshot's compare-and-swap revision mismatch is retryable.
@@ -269,15 +272,19 @@ function applyMigrations(database, transaction, oldVersion, newVersion) {
     }
   }
 
-  transaction.objectStore(STORE_SYNC_STATE).put({
-    key: "schema_version",
-    version: newVersion,
-    migrated_at: new Date().toISOString(),
-    // Persists across another tab's reopen before an instance mirror exists.
-    // Old V3 databases lack this marker; an independently replaced IDB made
-    // by this release must not look like a pre-hardening upgrade.
-    created_by_hardening: oldVersion === 0,
+  const meta = transaction.objectStore(STORE_SYNC_STATE);
+  const writeVersion = createdByHardening => meta.put({
+    key: "schema_version", version: newVersion, migrated_at: new Date().toISOString(),
+    created_by_hardening: createdByHardening,
   });
+  if (oldVersion < 2) {
+    writeVersion(oldVersion === 0);
+  } else {
+    // Preserve eviction/identity evidence, including an independently re-created
+    // v2 database without a mirror. This migration never touches outbox records.
+    const prior = meta.get("schema_version");
+    prior.onsuccess = () => writeVersion(prior.result?.created_by_hardening === true);
+  }
 }
 
 function openDatabase(indexedDBFactory, name, version) {
@@ -311,9 +318,16 @@ function openDatabase(indexedDBFactory, name, version) {
         reject(error);
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    let abandoned = false;
+    request.onsuccess = () => {
+      if (abandoned) request.result.close();
+      else resolve(request.result);
+    };
     request.onerror = () => reject(request.error || new Error("Unable to open IndexedDB"));
-    request.onblocked = () => reject(new Error("IndexedDB upgrade is blocked"));
+    request.onblocked = () => {
+      abandoned = true;
+      reject(new Error("IndexedDB upgrade is blocked; close older tabs and retry without clearing site data"));
+    };
   });
 }
 

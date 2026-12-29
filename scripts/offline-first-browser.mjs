@@ -14,22 +14,23 @@ const web = fileURLToPath(new URL("../web/", import.meta.url));
 const id = "1330ca69-a27a-4f48-984e-09cfea725d2b";
 const player = { player_id: "8bb7e35e-0e61-47d9-95cc-22d65b268609", player_name: "Synthetic-Test-Player", name: "Synthetic-Test-Player", in_game:true, buy_in: 50, cash_out: 0, profit_chips:-50, profit_money:-50 };
 let user = "A", partialOutage = false, recoveringMe = 0, recoveringWrites = 0, unexpectedWrites = 0;
-const newGames = new Set();
+const newGames = new Map();
 const server = createServer(async (req,res) => {
   const path = new URL(req.url,"http://127.0.0.1").pathname;
   const json = (x, status=200) => { res.writeHead(status,{"Content-Type":"application/json"});res.end(JSON.stringify(x)); };
   const lane = req.headers["x-fixture-lane"];
   if (lane === "recovery" && path === "/auth/config" && partialOutage) return; // simulates only this GET hanging
   if (lane === "recovery" && path === "/auth/me") recoveringMe++;
-  if (lane === "recovery" && path === "/offline/v1/sessions/start" && req.method==="POST") {
+  if (lane === "recovery" && ["/offline/v1/sessions/start","/offline/v1/sessions/start-with-buy-in"].includes(path) && req.method==="POST") {
     let raw=""; for await (const chunk of req) raw+=chunk;
     const cmd=JSON.parse(raw);
-    assert.equal(req.headers["x-poker-account"],"A"); newGames.add(cmd.client_id);recoveringWrites++;
-    return json({session_id:cmd.client_id});
+    assert.equal(req.headers["x-poker-account"],"A"); newGames.set(cmd.client_id,cmd.default_buy_in_chips);recoveringWrites++;
+    return json({session_id:cmd.client_id,...(path.endsWith("start-with-buy-in") && {default_buy_in_chips:cmd.default_buy_in_chips})});
   }
   if (req.method==="POST" && (path.startsWith("/offline/v1/") || path.startsWith("/sessions/") || path.startsWith("/operations/"))) { unexpectedWrites++; return json({},400); }
   if (path === "/sessions/ledger" && newGames.has(new URL(req.url,"http://127.0.0.1").searchParams.get("session_id")))
     return json({session:{session_id:new URL(req.url,"http://127.0.0.1").searchParams.get("session_id"),
+      default_buy_in_chips:newGames.get(new URL(req.url,"http://127.0.0.1").searchParams.get("session_id")),
       status:"active",chip_rate:1,big_blind:2,currency:"RUB",total_buy_in:0,total_cash_out:0,total_chips:0,created_at:"2026-01-01T10:00:00Z",can_mutate:true},players:[],operations:[]});
   if (path === "/fixture-blank") { res.writeHead(200,{"content-type":"text/html"}); return res.end("<!doctype html><title>Fixture</title>"); }
   if (path === "/auth/config") return json({enabled:true,offline_first_version:1});
