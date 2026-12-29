@@ -237,19 +237,18 @@ async function relocateControl(t,selector,xy){
   const previous=await evalJS(t,`(()=>{
     const e=document.querySelector(${JSON.stringify(selector)}),xy=${JSON.stringify(xy)};
     if(!e)throw Error("missing fixture control");
-    const previous=e.getAttribute("style");
-    if(e.tagName==="SUMMARY"){
-      // Chromium's native closed-details summary retains special layout
-      // behavior under fixed positioning. Translate the existing box, as
-      // with the row fixture, rather than removing its native disclosure.
+    const summary=e.tagName==="SUMMARY",host=summary?e.parentElement:e,ancestor=summary?host.closest('.session-summary-panel'):null;
+    const previous=[host.getAttribute("style"),ancestor?.getAttribute("style")??null];
+    if(summary){
       const r=e.getBoundingClientRect();
-      e.style.cssText="position:relative;z-index:9999;transition:none;transform:translate("+(xy[0]-r.x-r.width/2)+"px,"+(xy[1]-r.y-r.height/2)+"px)";
-    }else e.style.cssText="position:fixed;left:"+(xy[0]-22)+"px;top:"+(xy[1]-22)+"px;width:44px;height:44px;min-width:44px;min-height:44px;margin:0;transform:none;transition:none;z-index:9999";
+      host.style.cssText="position:relative;z-index:9999;transition:none;transform:translate("+(xy[0]-r.x-r.width/2)+"px,"+(xy[1]-r.y-r.height/2)+"px)";
+      if(ancestor){ancestor.style.position="relative";ancestor.style.zIndex="10000";}
+    }else host.style.cssText="position:fixed;left:"+(xy[0]-22)+"px;top:"+(xy[1]-22)+"px;width:44px;height:44px;min-width:44px;min-height:44px;margin:0;transform:none;transition:none;z-index:9999";
     const hit=document.elementFromPoint(xy[0],xy[1]);
-    if(!e.contains(hit)){const diagnostic=JSON.stringify({rect:e.getBoundingClientRect().toJSON(),point:xy,hit:hit?.id||hit?.className});if(previous===null)e.removeAttribute("style");else e.setAttribute("style",previous);throw Error("fixture failed to relocate "+${JSON.stringify(selector)}+diagnostic);}
+    if(!e.contains(hit)){const diagnostic=JSON.stringify({rect:e.getBoundingClientRect().toJSON(),point:xy,hit:hit?.id||hit?.className});[host,ancestor].forEach((el,i)=>{if(el){if(previous[i]===null)el.removeAttribute("style");else el.setAttribute("style",previous[i]);}});throw Error("fixture failed to relocate "+${JSON.stringify(selector)}+diagnostic);}
     return previous;
   })()`);
-  return ()=>evalJS(t,`(()=>{const e=document.querySelector(${JSON.stringify(selector)});const value=${JSON.stringify(previous)};if(value===null)e.removeAttribute("style");else e.setAttribute("style",value);})()`);
+  return ()=>evalJS(t,`(()=>{const e=document.querySelector(${JSON.stringify(selector)}),summary=e.tagName==="SUMMARY",host=summary?e.parentElement:e,ancestor=summary?host.closest('.session-summary-panel'):null,previous=${JSON.stringify(previous)};[host,ancestor].forEach((el,i)=>{if(el){if(previous[i]===null)el.removeAttribute("style");else el.setAttribute("style",previous[i]);}});})()`);
 }
 
 const selector=(name,p)=>`[${name}="${p.player_id}"]`;
