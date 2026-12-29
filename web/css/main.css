@@ -4613,3 +4613,40 @@ body:has(#global-sync-bar[data-compact="true"]) #screen-session #session-sync-st
 }
 #modal-root .session-player-sheet #modal-description,
 #modal-root .modal .modal-fields #modal-description {white-space:pre-line;}
+#screen-session #players-wrap .session-player-fields {
+    min-width:0; display:grid; gap:3px;
+}
+#screen-session #players-wrap .session-player-chevron {
+    color:var(--muted); font-size:1.04rem; line-height:1;
+}
+@media(max-width:720px) {
+    /* Keep the just-recorded action and its addressable Undo within reach
+       even when the roster has more rows than the screen can show. It
+       retains its normal position in the flow, so every row remains
+       reachable by scrolling and the journal/finish footer can be revealed. */
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) #session-last-record:not([hidden]) {
+        position:sticky;
+        bottom:max(5px, env(safe-area-inset-bottom, 0px));
+        z-index:13;
+        background:#0b100d;
+        border:1px solid #485c51; border-radius:9px;
+        padding:6px 8px;
+    }
+    #session-last-record .session-last-record-copy {
+        max-height:min(86px,22dvh);
+        overflow-y:auto; overscroll-behavior:contain;
+    }
+    #screen-session[data-session-status="active"]:has(#session-last-record:not([hidden])) #players-wrap .player-row {
+        scroll-margin-block-end:108px;
+    }
+    /* Global notices remain readable but must not cover the active Undo.
+       Existing pointer-events:none keeps them from intercepting touches. */
+    body[data-screen="session"]:has(#screen-session[data-session-status="active"]:not([data-conflict="true"]) #session-last-record:not([hidden])) #page-notice {
+        top:calc(max(8px, env(safe-area-inset-top, 0px)) + 48px);
+        bottom:auto;
+    }
+}
+@media(forced-colors:active) {
+    #screen-session #players-wrap .session-player-primary,
+    #session-last-record {border:1px solid ButtonText;}
+}
