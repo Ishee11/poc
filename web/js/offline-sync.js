@@ -44,6 +44,18 @@ export function validatePersistedSessionCommand(command) {
   if (command?.status !== "sending") {
     throw new TypeError("Command is not leased for sending");
   }
+  const payload = command.payload;
+  if (command.kind === "start_session" || command.kind === "create_player" || command.kind === "finish_session") {
+    if (!payload || payload.request_id !== command.request_id) throw new TypeError("Invalid metadata command");
+    if (command.kind === "start_session" && (payload.client_id !== command.session_id ||
+        !Number.isSafeInteger(payload.chip_rate) || payload.chip_rate <= 0 ||
+        !Number.isSafeInteger(payload.big_blind) || payload.big_blind <= 0 ||
+        !["RUB", "USD"].includes(payload.currency))) throw new TypeError("Invalid session start");
+    if (command.kind === "create_player" && (typeof payload.client_id !== "string" ||
+        typeof payload.name !== "string" || !payload.name.trim())) throw new TypeError("Invalid player creation");
+    if (command.kind === "finish_session" && payload.session_id !== command.session_id) throw new TypeError("Invalid finish");
+    return { requestId: command.request_id, payload };
+  }
   const input = command.kind === "reverse_operation"
     ? {
         operationId: command.payload?.target_operation_id,
@@ -72,6 +84,24 @@ export function validatePersistedSessionCommand(command) {
     throw new TypeError("Persisted command payload does not match its identity");
   }
   return serialized;
+}
+
+// Replay uses only the durable command identity, never values from the current form.
+export function sendPersistedCommand(command, expectedAccount, api) {
+  const requestId = command.request_id, sessionId = command.session_id;
+  const payload = command.payload, identity = { expectedAccount, requestId, offlineV1: true };
+  switch (command.kind) {
+    case "start_session": return api.startSession({ ...identity, sessionId, chipRate: payload.chip_rate,
+      bigBlind: payload.big_blind, currency: payload.currency });
+    case "create_player": return api.createPlayer(payload.name, { ...identity, playerId: payload.client_id });
+    case "finish_session": return api.finishSession({ ...identity, sessionId });
+    case "buy_in": case "cash_out": {
+      const send = command.kind === "buy_in" ? api.buyIn : api.cashOut;
+      return send({ ...identity, sessionId, playerId: payload.player_id, chips: payload.chips });
+    }
+    case "reverse_operation": return api.reverseOperation({ ...identity, sessionId, operationId: payload.target_operation_id });
+    default: throw new TypeError("Unsupported replay command");
+  }
 }
 
 export function computeReplayBackoffMs(
@@ -194,6 +224,7 @@ export function createOutboxReplay({
   async function runReplayLoop(allowEarlyRetry) {
     clearRetryTimer();
     while (!disposed) {
+      if (!isActive()) return;
       const claim = await store.claimNextReplayCommand({
         now: timestampISO(now()),
         leaseTimeoutMs,

@@ -8,7 +8,7 @@ const STORE_SYNC_STATE = "sync_state";
 const INDEX_OUTBOX_SESSION_SEQUENCE = "by_session_sequence";
 const INDEX_OUTBOX_SESSION_STATUS_SEQUENCE = "by_session_status_sequence";
 
-const COMMAND_KINDS = new Set(["buy_in", "cash_out", "reverse_operation"]);
+const COMMAND_KINDS = new Set(["buy_in", "cash_out", "reverse_operation", "start_session", "create_player", "finish_session"]);
 const COMMAND_STATUSES = new Set(["pending", "sending", "blocked", "conflict"]);
 
 function defaultIndexedDB() {
@@ -46,6 +46,31 @@ function timestampMilliseconds(value) {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+// The previous database had no owner binding. Read only the number of records,
+// never reveal a player/table or send any of those operations as the current user.
+export async function readLegacyOutboxCount(factory) {
+  try {
+    factory ??= globalThis.indexedDB;
+    if (!factory) return null;
+    if (typeof factory.databases === "function" && !(await factory.databases()).some(x => x.name === LOCAL_DB_NAME))
+      return 0;
+    return await new Promise(resolve => {
+      const req = factory.open(LOCAL_DB_NAME); // No version upgrade; abort creation when absent.
+      req.onupgradeneeded = () => req.transaction.abort();
+      req.onerror = req.onblocked = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_OUTBOX)) { db.close(); resolve(0); return; }
+        try {
+          const count = db.transaction(STORE_OUTBOX, "readonly").objectStore(STORE_OUTBOX).count();
+          count.onsuccess = () => { db.close(); resolve(count.result); };
+          count.onerror = () => { db.close(); resolve(null); };
+        } catch { db.close(); resolve(null); }
+      };
+    });
+  } catch { return null; }
 }
 
 export function isValidSessionSnapshot(snapshot) {
@@ -232,7 +257,7 @@ export function createLocalDatabaseClient({
     try {
       broadcastChannel = new broadcastChannelFactory(`${name}-changes`);
       broadcastChannel.addEventListener?.("message", (event) => {
-        eventTarget.dispatchEvent(createChangeEvent(event.data));
+        eventTarget.dispatchEvent(createChangeEvent({ ...event.data, remote: true }));
       });
     } catch {
       broadcastChannel = null;
@@ -358,7 +383,7 @@ export function createLocalDatabaseClient({
     return written;
   }
 
-  async function writeProjectedSnapshotWithCommand(snapshot, command, syncStateUpdates) {
+  async function writeProjectedSnapshotWithCommand(snapshot, command, syncStateUpdates, expectedRevision) {
     requireValidSnapshot(snapshot);
     requireValidCommand(command);
     if (snapshot.session_id !== command.session_id) {
@@ -370,8 +395,17 @@ export function createLocalDatabaseClient({
       [STORE_SESSION_SNAPSHOTS, STORE_OUTBOX, STORE_SYNC_STATE],
       "readwrite",
       async (transaction) => {
-        await requestResult(transaction.objectStore(STORE_SESSION_SNAPSHOTS).put(snapshot));
-        await requestResult(transaction.objectStore(STORE_OUTBOX).put(command));
+        const snapshots = transaction.objectStore(STORE_SESSION_SNAPSHOTS);
+        const outbox = transaction.objectStore(STORE_OUTBOX);
+        if (expectedRevision !== undefined) {
+          const existing = await requestResult(outbox.get(command.request_id));
+          if (existing) throw new Error("Command already exists; reload current snapshot");
+          const current = await requestResult(snapshots.get(snapshot.session_id));
+          if (!current || current.local_revision !== expectedRevision)
+            throw new Error("Session changed; retry with latest snapshot");
+        }
+        await requestResult(snapshots.put(snapshot));
+        await requestResult(outbox.put(command));
         const syncStateStore = transaction.objectStore(STORE_SYNC_STATE);
         for (const update of updates) {
           await requestResult(syncStateStore.put(update));
@@ -386,6 +420,43 @@ export function createLocalDatabaseClient({
     return { snapshot, command };
   }
 
+  async function writeLocalSessionBatch(snapshot, commands, expectedRevision) {
+    requireValidSnapshot(snapshot);
+    if (!Array.isArray(commands) || !commands.length) throw new TypeError("Commands required");
+    for (const command of commands) {
+      requireValidCommand(command);
+      if (command.session_id !== snapshot.session_id) throw new Error("Session mismatch");
+    }
+    await runTransaction([STORE_SESSION_SNAPSHOTS, STORE_OUTBOX], "readwrite", async transaction => {
+      const snapshots = transaction.objectStore(STORE_SESSION_SNAPSHOTS);
+      const outbox = transaction.objectStore(STORE_OUTBOX);
+      const current = await requestResult(snapshots.get(snapshot.session_id));
+      if (expectedRevision === null ? Boolean(current) : current?.local_revision !== expectedRevision)
+        throw new Error("Session revision changed");
+      for (const command of commands) {
+        if (await requestResult(outbox.get(command.request_id))) throw new Error("Duplicate local command");
+        await requestResult(outbox.put(command));
+      }
+      await requestResult(snapshots.put(snapshot));
+    });
+    emitChange({ type: "local_projection_committed", sessionId: snapshot.session_id });
+    return snapshot;
+  }
+
+  async function listSessionSnapshots() {
+    return (await runTransaction([STORE_SESSION_SNAPSHOTS], "readonly", tx =>
+      requestResult(tx.objectStore(STORE_SESSION_SNAPSHOTS).getAll()))).filter(isValidSessionSnapshot);
+  }
+
+  async function listPendingLifecycleSnapshots() {
+    return runTransaction([STORE_OUTBOX, STORE_SESSION_SNAPSHOTS], "readonly", async tx => {
+      const queued = await requestResult(tx.objectStore(STORE_OUTBOX).getAll());
+      const ids = [...new Set(queued.filter(c => c.kind === "start_session" || c.kind === "finish_session").map(c => c.session_id))];
+      const store = tx.objectStore(STORE_SESSION_SNAPSHOTS);
+      return (await Promise.all(ids.map(id => requestResult(store.get(id))))).filter(isValidSessionSnapshot);
+    });
+  }
+
   async function deleteSessionSnapshot(sessionId) {
     if (!isIdentifier(sessionId)) {
       throw new TypeError("A session id is required");
@@ -394,6 +465,18 @@ export function createLocalDatabaseClient({
       requestResult(transaction.objectStore(STORE_SESSION_SNAPSHOTS).delete(sessionId)),
     );
     emitChange({ type: "session_snapshot_deleted", sessionId });
+  }
+
+  async function deleteCleanSessionSnapshot(sessionId) {
+    if (!isIdentifier(sessionId)) throw new TypeError("A session id is required");
+    const deleted = await runTransaction([STORE_SESSION_SNAPSHOTS, STORE_OUTBOX], "readwrite", async tx => {
+      const commands = await requestResult(tx.objectStore(STORE_OUTBOX).getAll());
+      if (commands.some(c => c.session_id === sessionId)) return false;
+      await requestResult(tx.objectStore(STORE_SESSION_SNAPSHOTS).delete(sessionId));
+      return true;
+    });
+    if (deleted) emitChange({ type: "session_snapshot_deleted", sessionId });
+    return deleted;
   }
 
   async function listSessionCommands(sessionId) {
@@ -418,13 +501,7 @@ export function createLocalDatabaseClient({
 
   async function listSessionProjectionCommands(sessionId, { excludeRequestId = "" } = {}) {
     const commands = await listSessionCommands(sessionId);
-    return commands.filter(
-      (command) =>
-        command.request_id !== excludeRequestId &&
-        (command.kind === "buy_in" ||
-          command.kind === "cash_out" ||
-          command.kind === "reverse_operation"),
-    );
+    return commands.filter(command => command.request_id !== excludeRequestId);
   }
 
   async function readReverseTargetContext(sessionId) {
@@ -636,6 +713,12 @@ export function createLocalDatabaseClient({
           blockedErrorKind ||= command.last_error_kind;
           continue;
         }
+        if (command.status === "sending") {
+          // A tab may have crashed after claiming this command. A new tab
+          // must wake when the lease expires even if the network never changes.
+          const until = timestampMilliseconds(command.last_attempt_at) + leaseTimeoutMs;
+          nextAttemptAt = nextAttemptAt === null ? until : Math.min(nextAttemptAt, until);
+        }
         if (command.status !== "pending") continue;
 
         const commandNextAttemptMs = timestampMilliseconds(command.next_attempt_at);
@@ -667,6 +750,8 @@ export function createLocalDatabaseClient({
       }
       const claimed = {
         ...selected,
+        dispatch_count: Number.isSafeInteger(selected.dispatch_count) ? selected.dispatch_count + 1
+          : (selected.last_attempt_at == null ? 1 : 2),
         status: "sending",
         last_attempt_at: now,
       };
@@ -918,13 +1003,19 @@ export function createLocalDatabaseClient({
   }
 
   return Object.freeze({
+    resolveReviewedConflict: async (operation, sessionId) => {
+      const result = await runTransaction([STORE_SESSION_SNAPSHOTS,STORE_OUTBOX,STORE_SYNC_STATE], "readwrite", operation);
+      if (result) emitChange({ type: "reviewed_conflict_resolved", sessionId });
+      return result;
+    },
     open,
     close,
     readSessionSnapshot,
     writeServerSnapshot,
     writeServerSnapshotIfRevision,
     writeProjectedSnapshotWithCommand,
-    deleteSessionSnapshot,
+    writeLocalSessionBatch, listSessionSnapshots, listPendingLifecycleSnapshots,
+    deleteSessionSnapshot, deleteCleanSessionSnapshot,
     listPendingCommands,
     listSessionProjectionCommands,
     readReverseTargetContext,

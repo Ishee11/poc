@@ -1,3 +1,5 @@
+import { accountScope } from "../offline-identity.js";
+import { readViewCache, writeViewCache, scopedClient, currentScopeUsable } from "../scoped-local-db.js";
 import { getSessions } from "../api.js";
 import { statusLabel, t } from "../i18n.js";
 import { state } from "../state.js";
@@ -13,10 +15,16 @@ import {
 
 let sessionsRequestGeneration = 0;
 
-export async function loadSessions() {
+export async function loadSessions({ cacheOnly = false } = {}) {
+  const scope = accountScope();
   const requestGeneration = ++sessionsRequestGeneration;
   const pageSize = state.overviewSessionsPageSize;
   const page = state.overviewSessionsPage;
+  const key = "sessions:" + JSON.stringify([page, pageSize, state.overviewSessionsFilter]);
+  const cached = readViewCache(key);
+  if (Array.isArray(cached)) applySessionPage(cached, pageSize);
+  await mergeLocalGames(scope, page);
+  if (cacheOnly || scope !== accountScope() || requestGeneration !== sessionsRequestGeneration) return;
   const res = await withLoading("#overview-sessions-wrap", () =>
     getSessions({
       guestPlayerId: state.authUser ? "" : state.guestPlayerId,
@@ -25,13 +33,11 @@ export async function loadSessions() {
       status: state.overviewSessionsFilter,
     }));
 
-  if (requestGeneration !== sessionsRequestGeneration) return;
+  if (requestGeneration !== sessionsRequestGeneration || scope !== accountScope()) return;
 
   if (!res.ok) {
     console.error("loadSessions failed:", res.text);
-    state.overviewSessionPageItems = [];
-    state.overviewSessionsHasNextPage = false;
-    renderSessions();
+    if (!cached && !state.overviewSessionPageItems.length) renderSessions();
     return res;
   }
 
@@ -51,6 +57,51 @@ export async function loadSessions() {
     return loadSessions();
   }
 
+  writeViewCache(key, sessions, scope);
+  applySessionPage(sessions, pageSize);
+  await mergeLocalGames(scope, page);
+  return res;
+}
+
+function sessionRow(snapshot) {
+  const s = snapshot.session;
+  return { session_id: snapshot.session_id, status: s.status, created_at: s.createdAt,
+    chip_rate: s.chipRate, big_blind: s.bigBlind, currency: s.currency, total_buy_in: s.totalBuyIn,
+    total_cash_out: s.totalCashOut, player_count: snapshot.players.length,
+    local_pending: Boolean(s.localStartPending || s.localFinishPending) };
+}
+
+// Preserve the lobby row even when a newly created game was acknowledged
+// before the first server lobby read. Never use another account's page.
+export function rememberLocalGame(snapshot, scope) {
+  if (scope !== accountScope() || !currentScopeUsable()) return;
+  const row = sessionRow(snapshot), size = state.overviewSessionsPageSize;
+  for (const filter of ["all", "active", "finished"]) {
+    const key = "sessions:" + JSON.stringify([0, size, filter]);
+    const old = readViewCache(key);
+    const rows = (Array.isArray(old) ? old : []).filter(other => (other.session_id || other.id) !== row.session_id);
+    if (filter === "all" || filter === row.status) rows.push(row);
+    rows.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+    writeViewCache(key, rows.slice(0, size + 1), scope);
+  }
+}
+
+async function mergeLocalGames(scope, page) {
+  if (page !== 0 || !currentScopeUsable()) return;
+  try {
+    const snapshots = await scopedClient(scope).listPendingLifecycleSnapshots();
+    if (scope !== accountScope() || state.overviewSessionsPage !== page) return;
+    const pending = snapshots.filter(s => s.session.localStartPending || s.session.localFinishPending);
+    const rows = pending.map(sessionRow);
+    const filter = state.overviewSessionsFilter;
+    const all = [...rows, ...state.overviewSessionPageItems.filter(row => !rows.some(local => local.session_id === (row.session_id || row.id)))];
+    state.overviewSessionPageItems = (filter === "all" ? all : all.filter(row => row.status === filter)).slice(0, state.overviewSessionsPageSize);
+    if (filter === "all") { state.overviewSessions = state.overviewSessionPageItems; syncSelect(); }
+    renderSessions();
+  } catch {}
+}
+
+function applySessionPage(sessions, pageSize) {
   state.overviewSessionsHasNextPage = sessions.length > pageSize;
   state.overviewSessionPageItems = sessions.slice(0, pageSize);
   if (state.overviewSessionsPage === 0 && state.overviewSessionsFilter === "all") {
@@ -58,7 +109,6 @@ export async function loadSessions() {
     syncSelect();
   }
   renderSessions();
-  return res;
 }
 
 export function renderSessions() {
@@ -88,7 +138,7 @@ export function renderSessions() {
           <div class="row-main">
             <div class="row-title">${escapeHtml(formatDate(session.created_at))}</div>
             <div class="inline-stats">
-              <span class="status-pill status-${escapeHtml(session.status || "unknown")}">${escapeHtml(statusLabel(session.status || "-"))}</span>
+              <span class="status-pill status-${escapeHtml(session.status || "unknown")}">${escapeHtml(session.local_pending ? t("sync.onlineSyncing", { count: 1 }) : statusLabel(session.status || "-"))}</span>
               <span>${escapeHtml(t("session.bigBlindShort"))}: ${formatNumber(session.big_blind)}</span>
               <span>${escapeHtml(t("common.players"))}: ${formatNumber(session.player_count)}</span>
               <span>${escapeHtml(t("common.totalBuyIn"))}: ${escapeHtml(formatBuyInSummary(session))}</span>

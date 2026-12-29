@@ -15,6 +15,9 @@ import {
   updateBlindClockLevels,
 } from "../api.js";
 import { t } from "../i18n.js";
+import { state } from "../state.js";
+import { accountScope } from "../offline-identity.js";
+import { currentScopeUsable, readViewCache, writeViewCache } from "../scoped-local-db.js";
 import {
   describeError,
   escapeHtml,
@@ -29,7 +32,15 @@ import {
   withLoading,
 } from "../utils.js";
 
+const CLOCK_CACHE_KEY = "blinds-clock";
 let clockState = null;
+let clockScope = "";
+let clockVerified = false;
+let clockObservedAt = 0;
+let audienceVersion = 0;
+let requestVersion = 0;
+let refreshTask = null;
+let changeTask = null;
 let selectedLevelIndex = 0;
 let runtimeStatus = "idle";
 let runtimeLevelIndex = -1;
@@ -37,8 +48,6 @@ let runtimeRemainingSeconds = 0;
 let runtimeTickAtMs = 0;
 let tickerId = null;
 let resyncId = null;
-let isTicking = false;
-let lastAlertedLevel = null;
 let lastCountdownAlertKey = "";
 let audioContext = null;
 let editorOpen = false;
@@ -66,20 +75,29 @@ export function initBlindsClock() {
   if (resyncId) window.clearInterval(resyncId);
   if (audioContext) { audioContext.close(); audioContext = null; audioWarmupDone = false; }
 
-  if (!tickerId) {
-    tickerId = window.setInterval(() => {
-      if (document.body.dataset.screen !== "blinds") return;
-      tickRuntime();
-      renderBlindsClock({ updateEditor: false });
-    }, 1000);
-  }
+  tickerId = window.setInterval(() => {
+    if (document.body.dataset.screen !== "blinds") return;
+    tickRuntime();
+    renderBlindsClock({ updateEditor: false });
+  }, 1000);
 
-  if (!resyncId) {
-    resyncId = window.setInterval(async () => {
-      if (document.body.dataset.screen !== "blinds") return;
-      await refreshBlindClock({ silent: true });
-    }, 15000);
-  }
+  resyncId = window.setInterval(() => {
+    if (document.body.dataset.screen === "blinds") void refreshBlindClock({ silent: true });
+  }, 15000);
+
+  window.addEventListener("poker-audience-change", () => {
+    clearClock();
+    renderBlindsClock();
+  }, { signal });
+  window.addEventListener("offline", () => {
+    requestVersion++;
+    refreshTask = null;
+    useSnapshot();
+    renderBlindsClock();
+  }, { signal });
+  window.addEventListener("online", () => {
+    if (document.body.dataset.screen === "blinds") void refreshBlindClock({ silent: true });
+  }, { signal });
 
   document.addEventListener("visibilitychange", async () => {
     if (document.visibilityState === "visible" && document.body.dataset.screen === "blinds") {
@@ -141,6 +159,8 @@ export function initBlindsClock() {
   }, { signal });
 
   document.getElementById("blinds-toggle-btn")?.addEventListener("click", async () => {
+    const target = mutationTarget();
+    if (!target) return;
     const action = currentToggleAction();
     if (!action) return;
 
@@ -148,12 +168,8 @@ export function initBlindsClock() {
       await unlockAudio();
     }
 
-    const res =
-      action === "start"
-        ? await startBlindClock()
-        : action === "pause"
-          ? await pauseBlindClock()
-          : await resumeBlindClock();
+    const res = await runClockChange(target,
+      action === "start" ? startBlindClock : action === "pause" ? pauseBlindClock : resumeBlindClock);
 
     handleMutationResult(res, {
       eventMessage:
@@ -168,6 +184,8 @@ export function initBlindsClock() {
   }, { signal });
 
   document.getElementById("blinds-reset-btn")?.addEventListener("click", async () => {
+    const target = mutationTarget();
+    if (!target) return;
     const confirmed = await openModal({
       title: t("blinds.resetTitle"),
       description: t("blinds.resetDescription"),
@@ -176,7 +194,7 @@ export function initBlindsClock() {
     });
     if (!confirmed) return;
 
-    const res = await resetBlindClock();
+    const res = await runClockChange(target, resetBlindClock);
     handleMutationResult(res, {
       eventMessage: t("blinds.eventReset"),
       eventTone: "warning",
@@ -185,6 +203,8 @@ export function initBlindsClock() {
   }, { signal });
 
   document.getElementById("blinds-reset-default-btn")?.addEventListener("click", async () => {
+    const target = mutationTarget();
+    if (!target) return;
     const confirmed = await openModal({
       title: t("blinds.resetDefaultTitle"),
       description: t("blinds.resetDefaultDescription"),
@@ -193,7 +213,7 @@ export function initBlindsClock() {
     });
     if (!confirmed) return;
 
-    const res = await resetBlindClockToDefault();
+    const res = await runClockChange(target, resetBlindClockToDefault);
     handleMutationResult(res, {
       eventMessage: t("blinds.eventResetDefault"),
       eventTone: "warning",
@@ -202,8 +222,10 @@ export function initBlindsClock() {
   }, { signal });
 
   document.getElementById("blinds-previous-level-btn")?.addEventListener("click", async () => {
+    const target = mutationTarget();
+    if (!target) return;
     await unlockAudio();
-    const res = await previousBlindClockLevel();
+    const res = await runClockChange(target, previousBlindClockLevel);
     handleMutationResult(res, {
       eventMessage: t("blinds.eventLevelMoved"),
       eventTone: "warning",
@@ -212,8 +234,10 @@ export function initBlindsClock() {
   }, { signal });
 
   document.getElementById("blinds-next-level-btn")?.addEventListener("click", async () => {
+    const target = mutationTarget();
+    if (!target) return;
     await unlockAudio();
-    const res = await nextBlindClockLevel();
+    const res = await runClockChange(target, nextBlindClockLevel);
     handleMutationResult(res, {
       eventMessage: t("blinds.eventLevelMoved"),
       eventTone: "warning",
@@ -222,6 +246,8 @@ export function initBlindsClock() {
   }, { signal });
 
   document.getElementById("blinds-add-level-btn")?.addEventListener("click", async () => {
+    const target = mutationTarget();
+    if (!target) return;
     if (!clockState) return;
 
     const levels = clockState.levels.map(cloneLevelInput);
@@ -232,7 +258,7 @@ export function initBlindsClock() {
       duration_minutes: Number(last.duration_minutes) || 30,
     });
 
-    const res = await updateBlindClockLevels(levels);
+    const res = await runClockChange(target, () => updateBlindClockLevels(levels));
     handleMutationResult(res, {
       successMessageFromBody: (body) =>
         t("notice.blindsLevelAdded", { level: body?.levels?.length || levels.length }),
@@ -244,6 +270,8 @@ export function initBlindsClock() {
   }, { signal });
 
   document.getElementById("blinds-delete-level-btn")?.addEventListener("click", async () => {
+    const target = mutationTarget();
+    if (!target) return;
     if (!clockState?.levels?.[selectedLevelIndex]) return;
 
     const confirmed = await openModal({
@@ -261,7 +289,7 @@ export function initBlindsClock() {
       .filter((_, index) => index !== selectedLevelIndex);
 
     const deletedLevelNumber = selectedLevelIndex + 1;
-    const res = await updateBlindClockLevels(levels);
+    const res = await runClockChange(target, () => updateBlindClockLevels(levels));
     handleMutationResult(res, {
       successMessage: t("notice.blindsLevelDeleted", { level: deletedLevelNumber }),
       errorMessage: t("error.invalid_blind_clock_level"),
@@ -272,6 +300,8 @@ export function initBlindsClock() {
   }, { signal });
 
   document.getElementById("blinds-delete-all-levels-btn")?.addEventListener("click", async () => {
+    const target = mutationTarget();
+    if (!target) return;
     const confirmed = await openModal({
       title: t("blinds.deleteAllLevelsTitle"),
       description: t("blinds.deleteAllLevelsDescription"),
@@ -280,7 +310,7 @@ export function initBlindsClock() {
     });
     if (!confirmed) return;
 
-    const res = await updateBlindClockLevels([]);
+    const res = await runClockChange(target, () => updateBlindClockLevels([]));
     handleMutationResult(res, {
       successMessage: t("notice.blindsAllLevelsDeleted"),
       errorMessage: t("error.blind_clock_has_no_levels"),
@@ -288,6 +318,8 @@ export function initBlindsClock() {
   }, { signal });
 
   document.getElementById("blinds-save-level-btn")?.addEventListener("click", async () => {
+    const target = mutationTarget();
+    if (!target) return;
     if (!clockState?.levels?.[selectedLevelIndex]) return;
 
     const sbInput = document.getElementById("blinds-level-sb");
@@ -328,7 +360,7 @@ export function initBlindsClock() {
       }
     }
 
-    const res = await updateBlindClockLevels(levels);
+    const res = await runClockChange(target, () => updateBlindClockLevels(levels));
     handleMutationResult(res, {
       successMessage: t("notice.blindsLevelSaved", { level: selectedLevelIndex + 1 }),
       errorMessage: t("error.invalid_blind_clock_level"),
@@ -343,17 +375,30 @@ export function initBlindsClock() {
   }, { signal });
 }
 
-export async function openBlindsClock({ replace = false, mode = "default" } = {}) {
+export function openBlindsClock({ replace = false, mode = "default", cacheOnly = false } = {}) {
+  const entering = document.body.dataset.screen !== "blinds";
   setScreen("blinds");
   setBlindsMode(mode);
-  await refreshBlindClock({ silent: false, announceLevelChange: false });
-  await refreshPushState();
+  if (replace) replaceRoute(routeToBlinds(mode));
+  else pushRoute(routeToBlinds(mode));
 
-  if (replace) {
-    replaceRoute(routeToBlinds(mode));
-  } else {
-    pushRoute(routeToBlinds(mode));
+  const scope = accountScope();
+  if (clockScope !== scope || (!clockVerified && !currentScopeUsable())) clearClock();
+  clockScope = scope;
+  if (!clockState && currentScopeUsable()) {
+    const saved = readViewCache(CLOCK_CACHE_KEY);
+    if (validClock(saved?.clock) && Number.isFinite(saved.observedAt) && saved.observedAt <= Date.now()) {
+      clockObservedAt = saved.observedAt;
+      applyClockState(saved.clock, { announceLevelChange: false });
+      useSnapshot();
+    }
   }
+  if (navigator.onLine === false || entering || cacheOnly) useSnapshot();
+  renderBlindsClock();
+  if (cacheOnly || !canReadRemote()) return;
+  void refreshBlindClock({ silent: Boolean(clockState), announceLevelChange: false });
+  // Push configuration/registration must never hold up the route or timer.
+  if (supportsWebPush()) void refreshPushState();
 }
 
 export function renderBlindsClock({ updateEditor = true } = {}) {
@@ -379,6 +424,7 @@ export function renderBlindsClock({ updateEditor = true } = {}) {
   const nextLevel = levels[runtimeLevelIndex + 1] || null;
   const status = runtimeStatus || clockState?.status || "idle";
 
+  const canChange = Boolean(mutationTarget());
   if (currentLevelEl) {
     currentLevelEl.textContent =
       runtimeLevelIndex >= 0 ? t("blinds.levelValue", { level: runtimeLevelIndex + 1 }) : "-";
@@ -394,7 +440,7 @@ export function renderBlindsClock({ updateEditor = true } = {}) {
       : t("blinds.noNextLevel");
   }
   if (timerEl) {
-    timerEl.textContent = formatDuration(runtimeRemainingSeconds);
+    timerEl.textContent = clockState ? formatDuration(runtimeRemainingSeconds) : "--:--";
     timerEl.classList.toggle("is-warning", status === "running" && runtimeRemainingSeconds <= 60 && runtimeRemainingSeconds > 10);
     timerEl.classList.toggle("is-danger", status === "running" && runtimeRemainingSeconds <= 10);
   }
@@ -403,9 +449,17 @@ export function renderBlindsClock({ updateEditor = true } = {}) {
       status === "idle"
         ? t("blinds.statusStopped")
         : t(`blinds.status${capitalize(status)}`);
-    statusEl.textContent = label;
+    statusEl.textContent = clockState
+      ? (clockVerified ? label : label + " · " + t("blinds.snapshot"))
+      : t(refreshTask ? "blinds.waiting" : "blinds.unavailable");
     statusEl.classList.toggle("status-finished", status === "finished");
     statusEl.classList.toggle("status-active", status !== "finished");
+  }
+  const presentationState = document.getElementById("blinds-presentation-state");
+  if (presentationState) {
+    presentationState.hidden = document.body.dataset.blindsMode !== "presentation" || clockVerified;
+    presentationState.textContent = clockState ? t("blinds.snapshot")
+      : t(refreshTask ? "blinds.waiting" : "blinds.unavailable");
   }
   if (totalLevelsEl) {
     totalLevelsEl.textContent = formatNumber(levels.length);
@@ -416,7 +470,7 @@ export function renderBlindsClock({ updateEditor = true } = {}) {
 
   if (toggleButton) {
     const action = currentToggleAction();
-    toggleButton.disabled = !action;
+    toggleButton.disabled = !canChange || !action;
     toggleButton.textContent =
       action === "pause"
         ? t("blinds.pause")
@@ -428,11 +482,13 @@ export function renderBlindsClock({ updateEditor = true } = {}) {
   if (toggleEditorButton) {
     toggleEditorButton.textContent = editorOpen ? t("blinds.closeEditor") : t("blinds.editStructure");
   }
-  if (prevButton) prevButton.disabled = runtimeLevelIndex <= 0 || levels.length === 0;
-  if (nextButton) nextButton.disabled = runtimeLevelIndex < 0 || runtimeLevelIndex >= levels.length - 1;
+  const resetButton = document.getElementById("blinds-reset-btn");
+  if (resetButton) resetButton.disabled = !canChange;
+  if (prevButton) prevButton.disabled = !canChange || runtimeLevelIndex <= 0 || levels.length === 0;
+  if (nextButton) nextButton.disabled = !canChange || runtimeLevelIndex < 0 || runtimeLevelIndex >= levels.length - 1;
   if (pushButton) {
     pushButton.hidden = !pushConfig?.enabled;
-    pushButton.disabled = pushBusy || !pushConfig?.enabled;
+    pushButton.disabled = !canChange || pushBusy || !pushConfig?.enabled;
     pushButton.textContent = !pushConfig?.enabled
       ? t("blinds.alertsUnsupported")
       : pushSubscribed
@@ -441,18 +497,18 @@ export function renderBlindsClock({ updateEditor = true } = {}) {
   }
   if (pushTestButton) {
     pushTestButton.hidden = !pushConfig?.enabled;
-    pushTestButton.disabled = pushBusy || !pushConfig?.enabled || !pushSubscribed;
+    pushTestButton.disabled = !canChange || pushBusy || !pushConfig?.enabled || !pushSubscribed;
   }
   if (pushSettingsWrap) {
     pushSettingsWrap.hidden = !pushConfig?.enabled;
   }
   if (pushWarning60 instanceof HTMLInputElement) {
     pushWarning60.checked = pushSettings.notifyWarning60;
-    pushWarning60.disabled = pushBusy || !pushConfig?.enabled;
+    pushWarning60.disabled = !canChange || pushBusy || !pushConfig?.enabled;
   }
   if (pushWarning10 instanceof HTMLInputElement) {
     pushWarning10.checked = pushSettings.notifyWarning10;
-    pushWarning10.disabled = pushBusy || !pushConfig?.enabled;
+    pushWarning10.disabled = !canChange || pushBusy || !pushConfig?.enabled;
   }
 
   if (updateEditor) {
@@ -492,7 +548,8 @@ function renderLevelEditor() {
   selectedLevelIndex = clampLevelIndex(selectedLevelIndex, levels.length);
   const selectedLevel = levels[selectedLevelIndex] || null;
   const locked = isSelectedLevelLocked();
-  const canEdit = editorOpen && runtimeStatus !== "finished";
+  const canChange = Boolean(mutationTarget());
+  const canEdit = canChange && editorOpen && runtimeStatus !== "finished";
 
   if (structurePanel) structurePanel.classList.toggle("is-editing", editorOpen);
   if (shell) shell.hidden = !editorOpen;
@@ -551,10 +608,10 @@ function renderLevelEditor() {
   }
   if (saveButton) saveButton.disabled = locked || !canEdit;
   if (deleteButton) deleteButton.disabled = locked || levels.length <= 1 || !canEdit;
-  if (deleteAllButton) deleteAllButton.disabled = levels.length === 0 || runtimeStatus !== "idle";
-  if (resetDefaultButton) resetDefaultButton.disabled = false;
+  if (deleteAllButton) deleteAllButton.disabled = !canChange || levels.length === 0 || runtimeStatus !== "idle";
+  if (resetDefaultButton) resetDefaultButton.disabled = !canChange;
   if (addButton) {
-    addButton.disabled = runtimeStatus === "finished";
+    addButton.disabled = !canChange || runtimeStatus === "finished";
     addButton.hidden = !editorOpen;
   }
   if (deleteAllButton) {
@@ -594,17 +651,117 @@ function setEditorInputValueUnlessFocused(input, value) {
   input.value = value;
 }
 
-async function refreshBlindClock({ silent = false, announceLevelChange = true } = {}) {
-  const res = await getBlindClock();
-  if (!res.ok || !res.body) {
-    if (!silent) {
-      showNotice(describeError(res, t("error.internal_error")), "error");
-    }
-    return;
-  }
+function validClock(value) {
+  return Boolean(value && ["idle", "running", "paused", "finished"].includes(value.status) &&
+    Array.isArray(value.levels) && value.levels.every(level => level &&
+      [level.small_blind, level.big_blind, level.duration_minutes].every(n => Number.isSafeInteger(n) && n > 0)) &&
+    Number.isInteger(value.current_level_index) &&
+    (value.levels.length ? value.current_level_index >= 0 && value.current_level_index < value.levels.length :
+      value.current_level_index === -1 && value.status === "idle") &&
+    Number.isSafeInteger(value.remaining_seconds) && value.remaining_seconds >= 0);
+}
 
-  applyClockState(res.body, { announceLevelChange });
-  renderBlindsClock({ updateEditor: true });
+function clearClock() {
+  audienceVersion++;
+  requestVersion++;
+  refreshTask = changeTask = null;
+  clockScope = "";
+  clockState = null;
+  clockVerified = false;
+  clockObservedAt = 0;
+  runtimeRemainingSeconds = selectedLevelIndex = 0;
+  runtimeStatus = "idle";
+  runtimeLevelIndex = -1;
+  editorOpen = false;
+  pushConfig = null;
+  pushSubscribed = false;
+  const flash = document.getElementById("blinds-level-flash");
+  if (flash) flash.hidden = true;
+  for (const id of ["blinds-level-flash-label", "blinds-level-flash-level", "blinds-level-flash-blinds"])
+    document.getElementById(id)?.replaceChildren();
+  for (const id of ["blinds-level-sb", "blinds-level-bb", "blinds-level-duration"]) {
+    const input = document.getElementById(id);
+    if (input) input.value = "";
+  }
+}
+
+function canReadRemote() {
+  return navigator.onLine !== false && state.authChecked && Boolean(accountScope());
+}
+
+function mutationTarget() {
+  return !changeTask && clockVerified && canReadRemote() && clockScope === accountScope()
+    ? { scope: clockScope, version: audienceVersion } : null;
+}
+
+function acceptClock(body, announceLevelChange) {
+  clockScope = accountScope();
+  clockObservedAt = Date.now();
+  clockVerified = true;
+  applyClockState(body, { announceLevelChange });
+  writeViewCache(CLOCK_CACHE_KEY, { observedAt: clockObservedAt, clock: body }, clockScope);
+  if (navigator.onLine === false) useSnapshot();
+}
+
+function useSnapshot() {
+  clockVerified = false;
+  if (!clockState) return;
+  if (!currentScopeUsable() || clockScope !== accountScope()) { clearClock(); return; }
+  // Estimate only the last *confirmed* level. Other devices may have paused or
+  // skipped it, so do not announce or infer the next level from an old copy.
+  runtimeStatus = clockState.status;
+  runtimeLevelIndex = clockState.current_level_index;
+  runtimeRemainingSeconds = clockState.remaining_seconds;
+  runtimeTickAtMs = clockObservedAt;
+  tickRuntime();
+}
+
+function handleClockUnavailable(res) {
+  if ([401, 403].includes(res?.status)) {
+    writeViewCache(CLOCK_CACHE_KEY, null, clockScope);
+    clearClock();
+  } else useSnapshot();
+}
+
+// Read only; mutations are never retried, queued, or applied optimistically.
+async function runClockChange(target, send) {
+  if (!mutationTarget() || target.version !== audienceVersion || target.scope !== accountScope()) return null;
+  requestVersion++;
+  refreshTask = null;
+  changeTask = target;
+  renderBlindsClock();
+  try {
+    const result = await send();
+    if (target.version !== audienceVersion || target.scope !== accountScope()) return null;
+    return { ...result, target };
+  } finally {
+    if (changeTask === target) {
+      changeTask = null;
+      renderBlindsClock();
+    }
+  }
+}
+
+async function refreshBlindClock({ silent = false, announceLevelChange = true } = {}) {
+  if (!canReadRemote() || changeTask || refreshTask) return;
+  const scope = accountScope();
+  const version = ++requestVersion;
+  refreshTask = version;
+  if (!clockState) renderBlindsClock();
+  try {
+    const res = await getBlindClock();
+    if (version !== requestVersion || scope !== accountScope()) return;
+    if (res.ok && validClock(res.body)) {
+      acceptClock(res.body, announceLevelChange && document.body.dataset.screen === "blinds");
+    } else {
+      handleClockUnavailable(res);
+      if (!silent && !clockState && document.body.dataset.screen === "blinds")
+        showNotice(describeError(res, t("error.internal_error")), "error");
+    }
+  } finally {
+    if (refreshTask === version) refreshTask = null;
+    renderBlindsClock();
+  }
 }
 
 function applyClockState(body, { announceLevelChange = true } = {}) {
@@ -634,14 +791,16 @@ function applyClockState(body, { announceLevelChange = true } = {}) {
     void unlockAudio();
   }
 
-  lastAlertedLevel = runtimeLevelIndex;
   lastCountdownAlertKey = "";
 }
 
 function tickRuntime() {
   if (!clockState) return;
-  if (isTicking) return;
-  isTicking = true;
+  if (clockScope !== accountScope() || (!clockVerified && !currentScopeUsable())) {
+    clearClock();
+    renderBlindsClock();
+    return;
+  }
 
   const now = Date.now();
   const elapsedSeconds = Math.floor((now - runtimeTickAtMs) / 1000);
@@ -650,6 +809,10 @@ function tickRuntime() {
   runtimeTickAtMs += elapsedSeconds * 1000;
   if (runtimeStatus !== "running") return;
 
+  if (!clockVerified) {
+    runtimeRemainingSeconds = Math.max(runtimeRemainingSeconds - elapsedSeconds, 0);
+    return;
+  }
   const levels = Array.isArray(clockState.levels) ? clockState.levels : [];
   let remaining = runtimeRemainingSeconds - elapsedSeconds;
   let levelIndex = runtimeLevelIndex;
@@ -681,7 +844,6 @@ function tickRuntime() {
   runtimeRemainingSeconds = Math.max(remaining, 0);
   runtimeLevelIndex = levelIndex;
   maybePlayCountdownWarning();
-  isTicking = false;
 }
 
 function maybePlayCountdownWarning() {
@@ -748,7 +910,10 @@ function handleMutationResult(
     onSuccess = null,
   } = {},
 ) {
-  if (!res.ok || !res.body) {
+  if (!res || res.target.version !== audienceVersion || res.target.scope !== accountScope()) return;
+  if (!res.ok || !validClock(res.body)) {
+    if (!res.status || [401, 403].includes(res.status) || res.status >= 500) handleClockUnavailable(res);
+    renderBlindsClock();
     showNotice(describeError(res, errorMessage), "error");
     return;
   }
@@ -756,7 +921,7 @@ function handleMutationResult(
   if (typeof onSuccess === "function") {
     onSuccess(res.body);
   }
-  applyClockState(res.body, { announceLevelChange: false });
+  acceptClock(res.body, false);
   renderBlindsClock({ updateEditor: true });
 
   const eventLabel = typeof eventMessageFromBody === "function"
@@ -798,10 +963,12 @@ function getSwRegistration() {
 }
 
 async function refreshPushState() {
+  const version = audienceVersion;
   pushSupported = supportsWebPush();
   pushSettings = loadStoredPushSettings();
 
   const configRes = await getPushConfig();
+  if (version !== audienceVersion) return;
   pushConfig = configRes.ok && configRes.body ? configRes.body : { enabled: false };
 
   if (!pushSupported || !pushConfig.enabled) {
@@ -813,6 +980,7 @@ async function refreshPushState() {
   try {
     const registration = await getSwRegistration();
     const subscription = await registration.pushManager.getSubscription();
+    if (version !== audienceVersion) return;
     pushSubscribed = Boolean(subscription);
     if (subscription) {
       await loadPushSettings(subscription.endpoint);
@@ -825,6 +993,7 @@ async function refreshPushState() {
 }
 
 async function togglePushSubscription() {
+  if (!mutationTarget()) return;
   if (pushBusy) return;
 
   if (!supportsWebPush()) {
@@ -895,7 +1064,9 @@ async function togglePushSubscription() {
 }
 
 async function loadPushSettings(endpoint) {
+  const version = audienceVersion;
   const res = await getBlindClockPushStatus(endpoint);
+  if (version !== audienceVersion) return;
   if (!res.ok || !res.body) {
     pushSettings = loadStoredPushSettings();
     return;
@@ -909,6 +1080,7 @@ async function loadPushSettings(endpoint) {
 }
 
 async function updatePushSettings(nextSettings) {
+  if (!mutationTarget()) return;
   if (pushBusy) {
     return;
   }
@@ -962,6 +1134,7 @@ async function updatePushSettings(nextSettings) {
 }
 
 async function sendPushTest() {
+  if (!mutationTarget()) return;
   if (!pushConfig?.enabled || !pushSubscribed || pushBusy) {
     return;
   }

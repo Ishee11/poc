@@ -590,7 +590,11 @@ export async function commitProjectedSessionCommand({
 }) {
   const nextSnapshot = projectSessionCommand(snapshot, projectionCommand);
   await persist(nextSnapshot, outboxCommand);
-  onCommitted?.(nextSnapshot, outboxCommand);
-  requestReplay?.(outboxCommand);
+  // Commit is durable. A rendering or notification failure must never
+  // be mistaken for a failed write and cause a second server operation.
+  try { onCommitted?.(nextSnapshot, outboxCommand); }
+  catch (error) { console.error("Committed local operation could not render", error); }
+  try { requestReplay?.(outboxCommand); }
+  catch (error) { console.error("Committed local operation awaits replay", error); }
   return { snapshot: nextSnapshot, command: outboxCommand };
 }

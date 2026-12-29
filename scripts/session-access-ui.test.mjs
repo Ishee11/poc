@@ -40,10 +40,9 @@ for (const url of requests) {
 }
 
 const sessionUI = readFileSync(new URL("../web/js/ui/session.js", import.meta.url), "utf8");
-assert.match(sessionUI, /const accessResult = await getSession\(sessionId, sessionAccessOptions\(\)\)/);
-assert.match(sessionUI, /ERROR_KINDS\.AUTHORIZATION|!accessResult\.ok/);
-assert.match(sessionUI, /if \(!accessResult\.ok\) \{[\s\S]*hydrateCachedSession/);
-assert.match(sessionUI, /state\.authUser && state\.session\?\.canMutate/);
+assert.ok(sessionUI.indexOf("cached = await hydrateCachedSession") < sessionUI.indexOf("const result = await refreshSessionFromServer(sessionId)"));
+assert.match(sessionUI, /audience !== sessionAudience\(\)/);
+assert.match(sessionUI, /state\.authUser && \(state\.authChecked \|\| hasOfflineGrant\(\)\) && state\.session\?\.canMutate/);
 assert.match(sessionUI, /isSessionMutationControl\(button\) && !canMutateCurrentSession\(\)/);
 
 const appUI = readFileSync(new URL("../web/js/app.js", import.meta.url), "utf8");

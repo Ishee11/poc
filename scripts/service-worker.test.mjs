@@ -109,7 +109,7 @@ function runFetch(request) {
 test("installs the versioned minimum shell without optional-asset failure", async () => {
   await runExtendable("install");
 
-  assert.equal(openedCacheName, "poker-session-control-shell-v22-2026-12-10-buyin-confirm");
+  assert.equal(openedCacheName, "poker-session-control-shell-v23-2026-12-29-offline-first");
   assert.ok(cachedRequiredAssets.includes("/"));
   assert.ok(cachedRequiredAssets.includes("/static/css/main.css"));
   assert.ok(cachedRequiredAssets.includes("/static/js/app.js"));
@@ -123,10 +123,10 @@ test("installs the versioned minimum shell without optional-asset failure", asyn
   assert.ok(cachedRequiredAssets.includes("/static/svg/13-user-outline-white.svg"));
   assert.ok(cachedRequiredAssets.includes("/manifest.webmanifest"));
   assert.ok(cachedOptionalAssets.includes("/static/assets/poker-mark.png"));
-  assert.equal(waitingSkipped, true);
+  assert.equal(waitingSkipped, false); // avoid mixing shell generations under open tabs
 });
 
-test("activation removes obsolete caches and refreshes only safe shell clients", async () => {
+test("activation claims the clean lobby without waiting for any client navigation", async () => {
   await runExtendable("activate");
 
   assert.deepEqual(deletedCaches, [
@@ -134,7 +134,7 @@ test("activation removes obsolete caches and refreshes only safe shell clients",
     "poker-session-control-shell-v1-2026-08-04",
   ]);
   assert.equal(clientsClaimed, true);
-  assert.deepEqual(navigatedClients, ["https://poc.test/"]);
+  assert.deepEqual(navigatedClients, []);
 });
 
 test("controlled navigation stays on the active coherent shell generation", async () => {

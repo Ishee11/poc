@@ -5,6 +5,7 @@ import {
 	cancelTelegramChallenge,
 	completeTelegramChallenge,
 	createTelegramChallenge,
+  createPlayer, finishSession,
 	getAccount,
 	getAccountAvailablePlayers,
 	getAdminAccounts,
@@ -29,16 +30,10 @@ import {
 	playerContext,
 } from "./account-ownership-ui.js";
 import { initI18n, onLanguageChange, setLanguage, t } from "./i18n.js";
-import {
-  blockOutboxCommand,
-  claimNextReplayCommand,
-  countPendingAndBlockedCommands,
-  initializeLocalDatabase,
-  readReplayDiagnostics,
-  releaseAuthorizationBlockedCommands,
-  retryOutboxCommand,
-} from "./offline-db.js";
-import { createOutboxReplay } from "./offline-sync.js";
+import { initializeLocalDatabase, scopedClient, currentScopeUsable } from "./scoped-local-db.js";
+import { readLegacyOutboxCount } from "./offline-db.js";
+import { accountScope, canReplay, canQueueOffline, gameWritesSupported, readOfflineGrant, restoreOfflineIdentity, saveOfflineGrant, OFFLINE_GRANT_KEY, expectedAccount, hasOfflineGrant } from "./offline-identity.js";
+import { createOutboxReplay, sendPersistedCommand } from "./offline-sync.js";
 import { currentUserFromResult } from "./network-contract.js";
 import { SESSION_REPLAY_REQUEST_EVENT } from "./session-projection.js";
 import { resolveLocalFirstSessionWrites } from "./rollout.js";
@@ -76,6 +71,8 @@ import {
 } from "./ui/player.js";
 import {
   initSessionActions,
+  startLocalSession,
+  rehydrateOpenSession,
   openSession,
   openSessionResults,
   reconcileReplayedSessionCommand,
@@ -102,30 +99,30 @@ import {
   showNotice,
 } from "./utils.js";
 
-const sessionOutboxReplay = createOutboxReplay({
+function makeReplay(scope) {
+const client = scopedClient(scope);
+return createOutboxReplay({
   store: {
-    claimNextReplayCommand,
-    retryOutboxCommand,
-    blockOutboxCommand,
-    countPendingAndBlockedCommands,
-    readReplayDiagnostics,
+    claimNextReplayCommand: client.claimNextReplayCommand,
+    retryOutboxCommand: client.retryOutboxCommand,
+    blockOutboxCommand: client.blockOutboxCommand,
+    countPendingAndBlockedCommands: client.countPendingAndBlockedCommands,
+    readReplayDiagnostics: client.readReplayDiagnostics,
   },
   send: async (command) => {
-    const input = {
-      sessionId: command.session_id,
-      playerId: command.payload.player_id,
-      chips: command.payload.chips,
-      requestId: command.request_id,
-    };
-    const result = command.kind === "buy_in"
-      ? await buyIn(input)
-      : command.kind === "cash_out"
-        ? await cashOut(input)
-        : await reverseOperation({
-            operationId: command.payload.target_operation_id,
-            sessionId: command.session_id,
-            requestId: command.request_id,
-          });
+    // An identity/capability check can be in flight after an IDB claim.
+    // No HTTP request was made: release via retry, never invent a server 401.
+    if (!canReplay() || accountScope() !== scope)
+      return { ok: false, status: 0, errorKind: "network" };
+    let result = await sendPersistedCommand(command, expectedAccount(),
+      { startSession, createPlayer, finishSession, buyIn, cashOut, reverseOperation });
+    if (result.status === 404 && !result.body?.error) {
+      // Old deployment has no versioned routes. Keep the command intact.
+      state.serverOfflineVersion = 0;
+      const warning = document.getElementById("incompatible-server-warning");
+      if (warning) warning.hidden = false;
+      result = { ...result, ok: false, status: 503, errorKind: "server" };
+    }
     console.info("session_replay_attempt", {
       request_id: command.request_id,
       command_kind: command.kind,
@@ -136,8 +133,8 @@ const sessionOutboxReplay = createOutboxReplay({
     });
     return result;
   },
-  reconcile: reconcileReplayedSessionCommand,
-  isActive: () => document.visibilityState !== "hidden",
+  reconcile: (command, result) => reconcileReplayedSessionCommand(command, result, client, scope),
+  isActive: () => document.visibilityState !== "hidden" && canReplay() && accountScope() === scope,
   onStatus: ({
     status,
     pendingCount,
@@ -145,14 +142,28 @@ const sessionOutboxReplay = createOutboxReplay({
     lastSuccessfulReplayAt,
     errorDetails,
   }) => {
+    if (accountScope() !== scope) return;
     state.sessionReplayStatus = status;
     state.sessionPendingCount = pendingCount;
     state.sessionBlockedCount = blockedCount;
     state.sessionLastSuccessfulReplayAt = lastSuccessfulReplayAt;
     state.sessionReplayError = errorDetails;
     renderSessionSyncStatus();
+    if (status === "idle" && pendingCount === 0 && state.sessionDataSource === "cache") void refreshOpenSession();
   },
 });
+
+}
+let replayScope = "";
+let replay = null;
+function getReplay() {
+  if (!canReplay()) return null;
+  const scope = accountScope();
+  if (replayScope !== scope || !replay) { replay?.dispose(); replay = makeReplay(scope); replayScope = scope; }
+  return replay;
+}
+const sessionOutboxReplay = { requestReplay: (options) =>
+  (getReplay()?.requestReplay(options) || Promise.resolve()).catch(localStorageFailed) };
 
 let replayLifecycleInitialized = false;
 let remoteRefreshLifecycleInitialized = false;
@@ -169,6 +180,12 @@ async function bootstrapApplication() {
     window.pokerStartup?.setPhase("bootstrap");
     initI18n();
     registerAppShellServiceWorker();
+    restoreOfflineIdentity();
+    watchGrantExpiry();
+    void readLegacyOutboxCount().then(count => {
+      const legacy = document.getElementById("legacy-outbox-warning");
+      if (legacy && count > 0) legacy.hidden = false;
+    });
     initializeLocalRuntime();
     applyUiFeatureFlags();
     initPlayersSort();
@@ -214,15 +231,12 @@ async function bootstrapApplication() {
     if (startForm && startToggle) {
       const handleStartSession = async (event) => {
         event.preventDefault();
-				if (state.authUiEnabled && !state.authUser) {
+				if (state.authUiEnabled && (!state.authUser || !gameWritesSupported())) {
 					showNotice(t("error.unauthorized"), "error");
 					return;
 				}
 
-        if (navigator.onLine === false) {
-          showNotice(t("error.onlineRequired"), "error");
-          return;
-        }
+
 
         const currency = defaultCurrency();
         const values = await openModal({
@@ -259,6 +273,17 @@ async function bootstrapApplication() {
           return;
         }
 
+        if (!gameWritesSupported()) return;
+        if (state.authUser && canQueueOffline() && currentScopeUsable() && state.localFirstSessionWritesEnabled && state.localRuntimeStatus === "available") {
+          try {
+            await startLocalSession({ chipRate, bigBlind, currency });
+            showNotice(t("notice.sessionStarted"), "success");
+          } catch (error) {
+            console.error(error);
+            showNotice(t("error.localSessionSaveFailed"), "error");
+          }
+          return;
+        }
         const res = await startSession({ chipRate, bigBlind, currency });
         if (!res.ok || !res.body?.session_id) {
           showNotice(describeError(res, t("error.failedStartSession")), "error");
@@ -278,10 +303,48 @@ async function bootstrapApplication() {
     showInitialRouteShell();
     initializeRemoteRefreshLifecycle();
     window.pokerStartup?.ready();
-    void refreshRemoteState({ reason: "startup", force: true });
+    // Route rendering does not wait for authentication or the network.
+    void (async () => {
+      if (currentScopeUsable()) await openInitialRoute({ cacheOnly: true });
+      void refreshRemoteState({ reason: "startup", force: true });
+    })().catch(() => { void refreshRemoteState({ reason: "startup", force: true }); });
+    window.addEventListener("storage", (event) => {
+      if (event.key !== null && event.key !== OFFLINE_GRANT_KEY) return;
+      if ((state.authUser?.id && !hasOfflineGrant()) || (!state.authUser && event.newValue)) {
+        // Another tab logged out or switched accounts. Never render its old view.
+        location.reload();
+      }
+    });
+    // The online event misses captive portals and partially broken connections.
+    window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      expireStaleView();
+      // Healthy sessions already receive table events. Only poll to recover
+      // from an outage (including networks reporting "online" incorrectly).
+      if (navigator.onLine !== false && (!state.authChecked || state.apiReachable !== true || (state.authUiEnabled && state.serverOfflineVersion !== 1) || state.sessionRefreshStatus === "failed"))
+        void refreshRemoteState({ reason: "periodic" });
+    }, VISIBLE_REFRESH_INTERVAL_MS);
   } catch (error) {
     window.pokerStartup?.fail("bootstrap", error, { fatal: true, phase: "bootstrap" });
   }
+}
+
+let grantExpiryTimer = null;
+let grantOwner = "";
+function watchGrantExpiry() {
+  clearTimeout(grantExpiryTimer);
+  const grant = readOfflineGrant();
+  grantOwner = grant?.id || "";
+  if (grant) grantExpiryTimer = setTimeout(expireStaleView, Math.max(1, grant.expires - Date.now() + 1));
+}
+function expireStaleView() {
+  if (!grantOwner || !state.authUser || grantOwner !== state.authUser.id) return;
+  if (hasOfflineGrant()) { watchGrantExpiry(); return; }
+  grantOwner = "";
+  state.authUser = null; state.authChecked = false; state.adminMode = false;
+  state.serverOfflineVersion = null;
+  clearLocalAudienceView(); renderAuthPanel(); syncAdminMode();
+  if (navigator.onLine !== false) void refreshRemoteState({ reason: "expired", force: true });
 }
 
 function showInitialRouteShell() {
@@ -297,9 +360,9 @@ function showInitialRouteShell() {
 
 let lobbyLoadPromise = null;
 
-function loadLobbyData() {
+function loadLobbyData(options = {}) {
   if (lobbyLoadPromise) return lobbyLoadPromise;
-  lobbyLoadPromise = Promise.all([loadSessions(), loadPlayersOverview()])
+  lobbyLoadPromise = Promise.all([loadSessions(options), loadPlayersOverview(options)])
     .finally(() => { lobbyLoadPromise = null; });
   return lobbyLoadPromise;
 }
@@ -391,11 +454,22 @@ function initializeRemoteRefreshLifecycle() {
       void loadLobbyData().catch((error) => console.warn("Lobby refresh failed", error));
     }
   });
+  window.addEventListener("offline", () => {
+    state.serverOfflineVersion = null;
+    state.replayIdentityVerified = false;
+  });
   window.addEventListener("online", () => {
-    void refreshRemoteState({ reason: "online", force: true });
+    state.serverOfflineVersion = null;
+    state.replayIdentityVerified = false;
+    replayAuthorizationScope = "";
+    // A previous refresh may still be unwinding its offline requests.
+    const active = remoteRefreshPromise;
+    if (active) void active.then(() => refreshRemoteState({ reason: "online", force: true }));
+    else void refreshRemoteState({ reason: "online", force: true });
   });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") return;
+    expireStaleView();
     void refreshRemoteState({ reason: "visible" });
   });
 }
@@ -424,7 +498,9 @@ async function runRemoteRefresh(reason) {
   const priorAuth = authIdentity();
   const priorPath = window.location.pathname;
   window.pokerStartup?.setPhase("auth_initialization");
+  state.replayIdentityVerified = false;
   const configResult = await loadAuthConfig();
+  state.apiReachable = configResult.ok;
   reportRemoteFailure(configResult, "auth", "auth_config");
   applyUiFeatureFlags();
 
@@ -432,21 +508,22 @@ async function runRemoteRefresh(reason) {
   let telegramReturn = null;
   if (state.authUiEnabled) {
     authResult = await loadCurrentUser();
+    state.apiReachable = authResult.ok || authResult.status === 401;
     if (authResult?.status !== 401) reportRemoteFailure(authResult, "auth", "session_restore");
-    const guestResult = await loadGuestPlayers();
-    reportRemoteFailure(guestResult, "auth", "guest_players");
+    void loadGuestPlayers().then(result => reportRemoteFailure(result, "auth", "guest_players"));
     telegramReturn = handleTelegramReturn();
   } else {
     state.authChecked = true;
     state.authUser = null;
+    void resumeReplayAfterAuthentication();
     syncAdminMode();
   }
 
   window.pokerStartup?.setPhase("initial_api");
   const sameView = priorPath === window.location.pathname;
   const refreshInPlace =
-    reason !== "startup" && sameView && !telegramReturn?.forceProfile &&
-    priorAuth === authIdentity() && state.session && isSessionRoute();
+    sameView && !telegramReturn?.forceProfile &&
+    (priorAuth === authIdentity() || state.sessionDataSource === "cache") && state.session && isSessionRoute();
   let lobbyResults = [];
   if (refreshInPlace) {
     await refreshOpenSession();
@@ -484,6 +561,9 @@ function reportRemoteFailure(result, category, phase) {
 
 async function loadAuthConfig() {
   const res = await getAuthConfig();
+  state.serverOfflineVersion = res.ok ? (res.body?.offline_first_version === 1 ? 1 : 0) : null;
+  const warning = document.getElementById("incompatible-server-warning");
+  if (warning) warning.hidden = !res.ok || !res.body?.enabled || state.serverOfflineVersion === 1;
   if (res.ok && typeof res.body?.enabled === "boolean") {
     state.authUiEnabled = res.body.enabled;
     state.telegramAuthAvailability = res.body.telegram_enabled === true
@@ -550,26 +630,25 @@ function applyTelegramReturn(result) {
   if (result?.noticeKey) showNotice(t(result.noticeKey), "success");
 }
 
+function localStorageFailed(error) {
+  state.localRuntimeStatus = "unavailable";
+  state.localRuntimeError = error instanceof Error ? error.message : "IndexedDB unavailable";
+  renderSessionSyncStatus();
+  console.warn("Local session storage unavailable; continuing online-only", error);
+}
+
 function initializeLocalRuntime() {
+  const scope = accountScope();
   state.localRuntimeStatus = "initializing";
   state.localRuntimeError = "";
-  void initializeLocalDatabase()
-    .then(() => {
-      state.localRuntimeStatus = "available";
-      renderSessionSyncStatus();
-      initializeReplayLifecycle();
-      if (state.authUser) {
-        void resumeReplayAfterAuthentication();
-      } else {
-        void sessionOutboxReplay.requestReplay();
-      }
-    })
-    .catch((error) => {
-      state.localRuntimeStatus = "unavailable";
-      state.localRuntimeError = error instanceof Error ? error.message : "IndexedDB unavailable";
-      renderSessionSyncStatus();
-      console.warn("Local session runtime is unavailable; continuing online-only", error);
-    });
+  initializeReplayLifecycle();
+  void initializeLocalDatabase().then((ready) => {
+    if (accountScope() !== scope || !ready) return;
+    state.localRuntimeStatus = "available";
+    renderSessionSyncStatus();
+    subscribeToTableChanges(scope);
+    void resumeReplayAfterAuthentication();
+  }).catch(error => { if (accountScope() === scope) localStorageFailed(error); });
 }
 
 function initializeReplayLifecycle() {
@@ -580,10 +659,7 @@ function initializeReplayLifecycle() {
       allowEarlyRetry: event.detail?.allowEarlyRetry === true,
     });
   });
-  window.addEventListener("online", () => {
-    renderSessionSyncStatus();
-    void sessionOutboxReplay.requestReplay({ allowEarlyRetry: true });
-  });
+  window.addEventListener("online", renderSessionSyncStatus);
   window.addEventListener("offline", renderSessionSyncStatus);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
@@ -600,15 +676,43 @@ function registerAppShellServiceWorker() {
   });
 }
 
-async function resumeReplayAfterAuthentication() {
-  if (state.localRuntimeStatus !== "available") return;
-  await releaseAuthorizationBlockedCommands();
-  await sessionOutboxReplay.requestReplay({ allowEarlyRetry: true });
+let subscribedScope = "";
+let unsubscribeTableChanges = null;
+function subscribeToTableChanges(scope) {
+  if (!scope || scope === subscribedScope) return;
+  unsubscribeTableChanges?.();
+  subscribedScope = scope;
+  unsubscribeTableChanges = scopedClient(scope).subscribeLocalRuntimeChanges(({ detail }) => {
+    if (!detail?.remote || scope !== accountScope() || !currentScopeUsable()) return;
+    if (detail.sessionId === state.activeSessionId) void rehydrateOpenSession(scope, detail.sessionId, detail.type);
+    if (detail.type === "local_projection_committed" || detail.type === "local_reverse_committed")
+      void sessionOutboxReplay.requestReplay();
+  });
+}
+
+let replayAuthorizationScope = "";
+async function resumeReplayAfterAuthentication({ release = false } = {}) {
+  const scope = accountScope();
+  if (!currentScopeUsable()) return;
+  try {
+    await initializeLocalDatabase();
+    if (scope !== accountScope()) return;
+    state.localRuntimeStatus = "available";
+    subscribeToTableChanges(scope);
+    if (!canReplay()) return;
+    const changed = replayAuthorizationScope !== scope;
+    if (release || changed) {
+      replayAuthorizationScope = scope;
+      await scopedClient(scope).releaseAuthorizationBlockedCommands();
+    }
+    if (scope === accountScope()) void sessionOutboxReplay.requestReplay({ allowEarlyRetry: release || changed });
+  } catch (error) { if (scope === accountScope()) localStorageFailed(error); }
 }
 
 function applyUiFeatureFlags() {
+  let storage; try { storage = window.localStorage; } catch {}
   const localFirst = resolveLocalFirstSessionWrites({
-    storage: window.localStorage,
+    storage,
     documentRef: document,
   });
   state.localFirstSessionWritesEnabled = localFirst.enabled;
@@ -682,7 +786,9 @@ function initAuth() {
         return;
       }
 
-      state.authUser = res.body.user;
+      if (state.authUser?.id !== res.body.user.id) clearLocalAudienceView();
+      saveOfflineGrant(res.body.user); watchGrantExpiry();
+      state.authUser = res.body.user; state.replayIdentityVerified = true;
       state.authChecked = true;
       state.authLoginOpen = false;
       state.authMode = "login";
@@ -691,7 +797,7 @@ function initAuth() {
       syncAdminMode();
       await loadAccount();
 		if (state.accountOnboardingRequired) await openAccount({ replace: true });
-      await resumeReplayAfterAuthentication();
+      await resumeReplayAfterAuthentication({ release: true });
       showNotice(
         t(registering ? "notice.registrationSuccess" : "notice.loginSuccess"),
         "success",
@@ -708,8 +814,10 @@ function initAuth() {
         return;
       }
 
+      saveOfflineGrant(null); watchGrantExpiry();
       state.authUser = null;
       state.authChecked = true;
+      clearLocalAudienceView();
       state.authLoginOpen = false;
       state.authMode = "login";
       clearAccount();
@@ -933,6 +1041,26 @@ function renderRegistrationOwnership() {
 	`;
 }
 
+function clearLocalAudienceView() {
+  replay?.dispose(); replay = null; replayScope = ""; replayAuthorizationScope = "";
+  unsubscribeTableChanges?.(); unsubscribeTableChanges = null; subscribedScope = "";
+  state.activeSessionId = ""; state.session = null; state.sessionDataSource = "none";
+  state.selectedPlayerId = ""; state.selectedPlayerDetail = null; state.playersStatsRows = [];
+  state.players = []; state.operations = []; state.expenses = []; state.settlementDrafts = {};
+  state.overviewSessions = []; state.overviewSessionPageItems = [];
+  state.overviewPlayers = []; state.overviewPlayersAll = [];
+  state.overviewActiveRecentPlayerIds = new Set();
+  state.sessionPendingCount = 0; state.sessionBlockedCount = 0;
+  state.sessionReplayStatus = "idle"; state.sessionReplayError = null; state.sessionLastSuccessfulReplayAt = null;
+  state.adminAccounts = []; state.adminAccountsLoading = false;
+  window.dispatchEvent(new Event("poker-audience-change"));
+  clearAccount(); renderPlayersStatsPage(); renderSessions(); renderPlayersOverview(); syncSelect();
+  // Clear existing table DOM immediately, not only after a successful network read.
+  for (const id of ["players-wrap", "operations-wrap", "settlement-wrap", "expenses-wrap", "player-detail-wrap", "historical-transfers-content"]) {
+    const el = document.getElementById(id); if (el) el.replaceChildren();
+  }
+  setScreen("lobby");
+}
 function authIdentity() {
   const user = state.authUser;
   const id = user?.user_id ?? user?.id ?? user?.email ?? "";
@@ -948,15 +1076,16 @@ async function loadCurrentUser() {
   // A stale request or outage must not undo someone else's successful login.
   if (!decision.confirmed || state.authUser !== before) return res;
   state.authChecked = true;
-  state.authUser = decision.user;
+  saveOfflineGrant(decision.user); watchGrantExpiry();
+  state.authUser = decision.user; state.replayIdentityVerified = Boolean(decision.user);
+  if (priorIdentity !== authIdentity() && before?.id !== decision.user?.id) clearLocalAudienceView();
   renderAuthPanel();
   if (!previouslyChecked || priorIdentity !== authIdentity()) syncAdminMode();
+  if (currentScopeUsable()) void resumeReplayAfterAuthentication();
   if (state.authUser) {
-    await loadAccount();
-	if (state.accountOnboardingRequired) {
-		await openAccount({ replace: true });
-	}
-    await resumeReplayAfterAuthentication();
+    if (!previouslyChecked || priorIdentity !== authIdentity() || window.location.pathname === "/profile") void loadAccount().then(() => {
+      if (state.accountOnboardingRequired && state.authUser?.id === decision.user?.id) void openAccount({ replace: true });
+    });
   } else {
     clearAccount();
   }
@@ -1047,7 +1176,8 @@ async function loadGuestPlayers() {
   }
 
   const res = await getUnlinkedPlayers({ limit: 200 });
-  state.guestPlayers = res.ok && Array.isArray(res.body?.players) ? res.body.players : [];
+  if (!res.ok) return res;
+  state.guestPlayers = Array.isArray(res.body?.players) ? res.body.players : [];
   const selectedExists = state.guestPlayers.some((player) => {
     const id = playerId(player);
     return id === state.guestPlayerId;
@@ -1175,6 +1305,7 @@ async function loadAccount() {
     return;
   }
 
+  const scope = accountScope();
   state.accountLoading = true;
   renderAccountPanel();
 
@@ -1183,6 +1314,7 @@ async function loadAccount() {
     getAccountAvailablePlayers({ limit: 200 }),
   ]);
 
+  if (scope !== accountScope()) return;
   state.accountLoading = false;
   if (!accountRes.ok) {
     state.accountPlayers = [];
@@ -1302,9 +1434,11 @@ function renderAccountPanel() {
 
 async function loadAdminAccounts() {
 	if (!state.adminMode) return;
+	const scope = accountScope();
 	state.adminAccountsLoading = true;
 	renderAdminOwnershipPanel();
 	const res = await getAdminAccounts({ query: state.adminAccountsQuery, limit: 100 });
+	if (scope !== accountScope() || !state.adminMode) return;
 	state.adminAccountsLoading = false;
 	state.adminAccounts = res.ok && Array.isArray(res.body?.accounts) ? res.body.accounts : [];
 	renderAdminOwnershipPanel();
@@ -1460,7 +1594,7 @@ function defaultStartNumber(field, fallback) {
   return Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
-async function openInitialRoute({ fromHistory = false } = {}) {
+async function openInitialRoute({ fromHistory = false, cacheOnly = false } = {}) {
 	if (state.authUser && state.accountOnboardingRequired) {
 		await openAccount({ replace: true });
 		return;
@@ -1469,15 +1603,24 @@ async function openInitialRoute({ fromHistory = false } = {}) {
   const id = rawId ? decodeURIComponent(rawId) : "";
 
   if (section === "session" && id && subSection === "results") {
-    await openSessionResults(id, { replace: !fromHistory });
+    await openSessionResults(id, { replace: !fromHistory, cacheOnly });
     return;
   }
 
   if (section === "session" && id) {
-    await openSession(id, { replace: !fromHistory });
+    await openSession(id, { replace: !fromHistory, cacheOnly });
     return;
   }
 
+  if (section === "blinds") {
+    await openBlindsClock({
+      replace: !fromHistory, cacheOnly,
+      mode: id === "presentation" ? "presentation" : "default",
+    });
+    return;
+  }
+  if (cacheOnly && section !== "" && section !== undefined) return;
+  if (cacheOnly) { await loadLobbyData({ cacheOnly: true }); return; }
   if (section === "player" && id) {
     await loadPlayerDetail(id, { replace: !fromHistory });
     return;
@@ -1498,20 +1641,14 @@ async function openInitialRoute({ fromHistory = false } = {}) {
     return;
   }
 
-  if (section === "blinds") {
-    await openBlindsClock({
-      replace: !fromHistory,
-      mode: id === "presentation" ? "presentation" : "default",
-    });
-    return;
-  }
+
 
   setScreen("lobby");
   if (!fromHistory) replaceRoute(routeToHome());
 }
 
 function syncAdminMode() {
-  state.adminMode = state.authUser?.role === "admin";
+  state.adminMode = state.authChecked && state.authUser?.role === "admin";
   document.body.classList.toggle("admin-mode", state.adminMode);
   if (state.session) {
     renderSession();
