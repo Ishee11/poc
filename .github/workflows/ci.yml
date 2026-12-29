@@ -111,6 +111,7 @@ jobs:
           export CHROME_BIN="$(command -v google-chrome || command -v chromium)"
           test -x "$CHROME_BIN"
           timeout 150 node scripts/visual-regression-browser.mjs
+          timeout 180 node scripts/ux-quick-table-browser.mjs
 
       - name: Local storage and account-recovery regression
         shell: bash
