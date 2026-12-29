@@ -193,6 +193,7 @@ try {
       await touchTargets(device,'.session-player-sheet button');
       await tap(device,"#modal-cancel-btn");
       await until(device,'document.querySelector("#modal-root").hidden',"player sheet closed");
+      await delay(350); // subsequent preview represents a separate gesture
     } finally {await cdp("Emulation.setEmulatedMedia",{features:[]},device);}
   });
   await check("confirmation preview is not a request, cancel emits no writes",async()=>{

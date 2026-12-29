@@ -118,6 +118,7 @@ try {
   await enterAmount(5000);
   await tap(device,"#modal-confirm-btn");
   await until(device,'document.querySelector("#modal-root").hidden',"default saved locally");
+  await delay(350); // separate history actions from the configuration gesture
   const completeRows=()=>evalJS(device,`(()=>{const q=document.querySelector(".session-quick-actions").getBoundingClientRect();const banner=document.getElementById("session-last-record"),limit=banner&&!banner.hidden&&["fixed","sticky"].includes(getComputedStyle(banner).position)?Math.min(innerHeight,banner.getBoundingClientRect().top):innerHeight;return [...document.querySelectorAll("#players-wrap .player-row")].filter(e=>{const r=e.getBoundingClientRect();return r.top>=q.bottom-2&&r.bottom<=limit+1}).length;})()`);
   const count=await completeRows();
   assert.equal(count,7,`only ${count} complete player cards at 390×844`);
@@ -132,6 +133,7 @@ try {
   assert.match(await evalJS(device,'document.getElementById("modal-description").textContent'),/Константин Александрович/);
   await tap(device,"#modal-cancel-btn");
   if(await evalJS(device,'document.getElementById("operations-panel").open'))await tap(device,"#operations-panel summary");
+  await delay(350); // next player sheet is deliberate, not a second touch
   await evalJS(device,"window.scrollTo(0,0)");
   assert.equal(await evalJS(device,'[...document.querySelectorAll("#players-wrap [data-session-quick-buy-player], #players-wrap [data-session-open-player]")].every(e=>{const r=e.getBoundingClientRect();return Math.min(r.width,r.height)>=44})'),true);
   // Simulate scroll and check the fixed interaction band remains visible.

@@ -132,6 +132,7 @@ try {
     await enterAmount(device,1500);
     await tapMobileOrClick(device,width,'#modal-confirm-btn');
     await until(device,'document.querySelector("#modal-root").hidden',"standard saved");
+    await delay(350); // a separate intentional gesture after configuration closed
     await cdp('Emulation.setEmulatedMedia',{features:[{name:'forced-colors',value:'active'}]},device);
     // The global mode no longer exists. Distinct actions must remain legible
     // by their explicit names and amounts without relying on colored fills.

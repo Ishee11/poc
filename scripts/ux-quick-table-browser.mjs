@@ -184,14 +184,31 @@ async function until(t,expression,label) {
 }
 
 async function point(t,selector){
-  return evalJS(t,`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw new Error("Missing "+${JSON.stringify(selector)});e.scrollIntoView({block:"center"});const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`);
+  return evalJS(t,`(async()=>{
+    const selector=${JSON.stringify(selector)},e=document.querySelector(selector);
+    if(!e)throw new Error("Missing "+selector);
+    e.scrollIntoView({block:"center",behavior:"instant"});
+    let previous="",stable=0;
+    for(let i=0;i<30;i++){
+      await new Promise(requestAnimationFrame);
+      const r=e.getBoundingClientRect(),v=window.visualViewport,x=r.x+r.width/2,y=r.y+r.height/2;
+      const hit=document.elementFromPoint(x,y),fingerprint=JSON.stringify([r.x,r.y,r.width,r.height,scrollY,
+        v.offsetTop,v.height,document.querySelector("#global-sync-bar")?.hidden]);
+      if(e.isConnected&&r.width>0&&r.height>0&&e.contains(hit)){
+        stable=fingerprint===previous?stable+1:0;
+        if(stable>=2)return [x,y];
+      }else stable=0;
+      previous=fingerprint;
+    }
+    throw Error("No stable, hit-tested target "+selector);
+  })()`);
 }
+const touchStart=(t,xy)=>cdp("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:xy[0],y:xy[1]}]},t);
+const touchEnd=t=>cdp("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]},t);
 async function touch(t,xy){
-  await cdp("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:xy[0],y:xy[1]}]},t);
-  await cdp("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]},t);
+  await touchStart(t,xy);await touchEnd(t);
 }
 const tap=async(t,selector) => touch(t,await point(t,selector));
-
 
 const selector=(name,p)=>`[${name}="${p.player_id}"]`;
 const quick=p=>selector("data-session-quick-buy-player",p);
@@ -207,7 +224,7 @@ async function noMutationSince(t,attemptsBefore,ledgerBefore){
   // Let any queued click/commit microtasks and frame work settle, without
   // testing the network endpoint by bypassing the actual controls.
   await delay(450);
-  assert.equal(attempts.length,attemptsBefore,"preview or invalid action sent a write");
+  assert.equal(attempts.length,attemptsBefore,"preview or invalid action sent a write: "+JSON.stringify(attempts.slice(attemptsBefore)));
   assert.equal(committed.length,ledgerBefore,"preview or invalid action changed server ledger");
   assert.equal((await journal(t)).length,0,"preview or invalid action queued a durable command");
 }
@@ -226,6 +243,7 @@ async function waitClean(t,count,total){
   throw Error("not reconciled "+JSON.stringify({committed,session:session(),journal:await journal(t)}));
 }
 async function openSheet(t,p){
+  await delay(350); // deliberate new action after any preceding modal-close pointer guard
   await tap(t,player(p));
   await waitVisible(t,'.session-player-sheet',"player-specific actions");
   assert.match(await evalJS(t,'document.querySelector(".session-player-sheet").textContent'),new RegExp(p.name));
@@ -240,6 +258,7 @@ async function closeDialog(t){
     await cdp("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27},t);
   }
   await until(t,'document.querySelector("#modal-root").hidden',"dialog closed");
+  await delay(350); // deliberately separate from a second touch through the previous modal
 }
 async function targetSizes(t,selectors){
   return evalJS(t,`(async()=>{
@@ -312,6 +331,40 @@ try {
   await noMutationSince(device,0,0);
   assert.match(await evalJS(device,`document.querySelector(${JSON.stringify(quick(a))}).textContent`),/750/);
   await assertTargets(device,[quick(a),player(a),"#session-buy-in-default-btn"]);
+
+  // Reproduce the actual synchronized-warning collapse race: in Chromium
+  // a trusted touch's pointerup may retain implicit capture A, yet the
+  // synthesized click is hit-tested on a different row B/C if layout moves.
+  // Inject only a visual fixture spacer of two rows (no game state change).
+  // A retargeted quick buy-in MUST NOT be dispatched; no retry click.
+  for(const action of [quick,player]){
+    const before=[attempts.length,committed.length];
+    const previousAnchor=await evalJS(device,`(()=>{
+      const previous=document.documentElement.style.overflowAnchor;
+      document.documentElement.style.overflowAnchor="none";
+      const spacer=document.createElement("div");spacer.id="qa-layout-shift";
+      spacer.style.cssText="height:112px;pointer-events:none;";
+      const layout=document.querySelector(".layout");layout.before(spacer);return previous;
+    })()`);
+    const movedPoint=await point(device,action(a));
+    const hitPlayer=await evalJS(device,`(()=>{const e=document.elementFromPoint(...${JSON.stringify(movedPoint)});
+      return e?.closest('[data-session-quick-buy-player],[data-session-open-player]')?.dataset.openPlayer
+        ||e?.closest('[data-session-quick-buy-player]')?.dataset.sessionQuickBuyPlayer
+        ||e?.closest('[data-session-open-player]')?.dataset.sessionOpenPlayer})()`);
+    assert.equal(hitPlayer,a.player_id);
+    await touchStart(device,movedPoint);
+    try {
+      await evalJS(device,`(async()=>{document.getElementById("qa-layout-shift").remove();
+        await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame)})()`);
+      const newHit=await evalJS(device,`(()=>{const e=document.elementFromPoint(...${JSON.stringify(movedPoint)});
+        return e?.closest('[data-session-quick-buy-player]')?.dataset.sessionQuickBuyPlayer
+          ||e?.closest('[data-session-open-player]')?.dataset.sessionOpenPlayer})()`);
+      assert.ok(newHit&&newHit!==a.player_id,"fixture must physically move another player's target into the same point");
+    } finally {await touchEnd(device);await evalJS(device,`document.documentElement.style.overflowAnchor=${JSON.stringify(previousAnchor)}`);}
+    await noMutationSince(device,...before);
+    assert.equal(await evalJS(device,'document.querySelector("#modal-root").hidden'),true,
+      "retargeted touch opened a different player's action sheet");
+  }
 
   // A true physical double tap (same hit point, rapid second tap) must not
   // become two intentional entries. No extra confirmation modal on standard.
@@ -424,6 +477,9 @@ try {
   await waitClean(device,oldCommitted+1,localTotal+125);
   assert.equal(committed.at(-1).body.chips,125);
   await cdp("Emulation.setDeviceMetricsOverride",{width:375,height:667,deviceScaleFactor:1,mobile:true,screenWidth:375,screenHeight:667},device);
+  // The next intended gesture follows the distinct resize/keyboard event and
+  // fresh ledger settling; the adversarial in-gesture layout shift is tested above.
+  await until(device,'document.querySelector("#modal-root").hidden && document.querySelector("#global-sync-bar").hidden',"custom entry verified and keyboard dismissed");
 
   // Cashout never prefills a speculative amount; entire table shortcut is
   // unavailable while multiple players remain. No zero write before migration.
@@ -481,6 +537,7 @@ try {
   assert.ok(rows().every(p=>!p.in_game),"all exit records were confirmed");
   assert.equal(committed.at(-1).body.chips,lastTotal);
   const finishBefore=[attempts.length,committed.length];
+  await delay(350);
   await tap(device,"#finish-session-btn");
   await until(device,modalOpen,"balanced finish review");
   await waitVisible(device,confirm,"explicit finish confirmation");
@@ -502,6 +559,7 @@ try {
     await tap(direct,"#session-buy-in-default-btn");await waitVisible(direct,amount);
     await setAmount(direct,600);await tap(direct,confirm);
     await until(direct,'document.querySelector("#modal-root").hidden',"public default saved");
+    await delay(350);
     const directBefore=[attempts.length,committed.length];
     await tap(direct,quick(c));await waitVisible(direct,amount,"online-only requires explicit buy-in");
     assert.equal(await evalJS(direct,`document.querySelector(${JSON.stringify(amount)}).value`),"600");
