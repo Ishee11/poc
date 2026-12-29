@@ -1,0 +1,486 @@
+// Chromium mobile quick-table acceptance test, hermetic synthetic ledger.
+// CHROME_BIN=chromium node scripts/ux-quick-table-browser.mjs
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, extname, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+
+
+const web=fileURLToPath(new URL("../web/", import.meta.url));
+const id="table-quick-qa";
+const owner="synthetic-quick-qa";
+const names=["Алексей","Борис","Владимир","Геннадий","Дмитрий","Евгений","Константин Александрович"];
+const roster=names.map((name,i)=>({player_id:"fixture-player-"+i,name,player_name:name}));
+const [a,b,c]=roster;
+const openingAmount=1000, nominal=750;
+let finishedAt=null, finished=false, eventCount=0, lostAck=false;
+const epoch=Date.parse("2026-01-01T10:00:00Z");
+const nextTime=()=>new Date(epoch+(++eventCount)*1000).toISOString();
+const ops=roster.map((p,i)=>({id:"initial-"+i,type:"buy_in",player_id:p.player_id,chips:openingAmount,created_at:nextTime()})).reverse();
+const seen=new Map(), committed=[], attempts=[], fixtureErrors=[];
+const streams=new Set();
+function rows(){
+  const reversed=new Set(ops.filter(o=>o.type==="reversal").map(o=>o.reference_id));
+  return roster.map(p=>{
+    const ps=ops.filter(o=>o.player_id===p.player_id && o.type!=="reversal" && !reversed.has(o.id));
+    const sum=type=>ps.filter(o=>o.type===type).reduce((s,o)=>s+o.chips,0);
+    const buy_in=sum("buy_in"),cash_out=sum("cash_out");
+    return {...p,in_game:!finished&&ps[0]?.type==="buy_in",buy_in,cash_out,profit_money:cash_out-buy_in,profit_chips:cash_out-buy_in,sessions_count:1};
+  });
+}
+function session(){
+  const all=rows(),total_buy_in=all.reduce((s,p)=>s+p.buy_in,0),total_cash_out=all.reduce((s,p)=>s+p.cash_out,0);
+  return {session_id:id,status:finished?"finished":"active",chip_rate:1,big_blind:100,currency:"RUB",
+    total_buy_in,total_cash_out,total_chips:total_buy_in-total_cash_out,created_at:new Date(epoch).toISOString(),
+    ...(finished?{finished_at:finishedAt}:{}),can_mutate:true};
+}
+function insert(type,player_id,chips,extra={}){
+  const operation={id:"operation-"+(eventCount+1),type,player_id,chips,created_at:nextTime(),...extra};
+  ops.unshift(operation);
+  return operation;
+}
+function newReceipt(req,operation,extra={}){
+  return {operation_id:operation.id,request_id:req.request_id,session_id:id,player_id:operation.player_id,
+    type:operation.type,chips:operation.chips,created_at:operation.created_at,...extra};
+}
+function assertMutation(path,req,params,headers){
+  if(headers["x-poker-account"]!==owner) throw Error("wrong account");
+  if(typeof req.request_id!=="string"||!req.request_id) throw Error("missing stable request id");
+  if(req.session_id!==id&&params.get("session_id")!==id) throw Error("wrong table");
+  if(!path.startsWith("/offline/v1/")) throw Error("non-versioned write");
+}
+const server=createServer(async(req,res)=>{
+  const u=new URL(req.url,"http://127.0.0.1"),path=u.pathname;
+  const json=(x,status=200)=>{res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify(x));};
+  if(req.method!=="GET"){
+    let data="";
+    try{
+      for await(const chunk of req) data+=chunk;
+      const body=JSON.parse(data);
+      attempts.push({path,body});
+      assertMutation(path,body,u.searchParams,req.headers);
+      if(seen.has(body.request_id)){
+        const prior=seen.get(body.request_id);
+        assert.equal(path,prior.path);
+        assert.deepEqual(body,prior.body,"retries must reuse the durable identity and payload");
+        return prior.ack===null?(res.writeHead(200),res.end()):json(prior.ack);
+      }
+      if(finished) return json({error:"session_finished"},409);
+      let ack,operation;
+      if(path.endsWith("/operations/buy-in")||path.endsWith("/operations/cash-out")){
+        const type=path.endsWith("buy-in")?"buy_in":"cash_out";
+        const p=rows().find(p=>p.player_id===body.player_id);
+        if(!p||!Number.isSafeInteger(body.chips)||body.chips<=0) return json({error:"invalid_chips"},400);
+        if(type==="cash_out"&&(!p.in_game||body.chips>session().total_chips)) return json({error:"cash_out_exceeds_balance"},409);
+        operation=insert(type,p.player_id,body.chips,{...(body.occurred_at?{occurred_at:body.occurred_at}:{}),request_id:body.request_id});
+        ack=newReceipt(body,operation);
+      }else if(path.endsWith("/operations/reverse")){
+        const target=ops.find(o=>o.id===body.target_operation_id);
+        if(!target||target.type==="reversal"||ops.some(o=>o.reference_id===target.id)) return json({error:"operation_already_reversed"},409);
+        operation=insert("reversal",target.player_id,target.chips,{reference_id:target.id,
+          ...(body.occurred_at?{occurred_at:body.occurred_at}:{}),request_id:body.request_id});
+        ack=newReceipt(body,operation,{
+          target_operation_id:target.id,
+          reversed_operation:{operation_id:target.id,session_id:id,player_id:target.player_id,type:target.type,chips:target.chips},
+        });
+      }else if(path.endsWith("/sessions/finish")){
+        if(session().total_chips!==0) return json({error:"session_not_balanced"},409);
+        finished=true;finishedAt=nextTime();ack=null;
+      }else throw Error("unexpected mutation "+path);
+      seen.set(body.request_id,{path,body,ack});committed.push({path,body,ack});
+      if(lostAck&&operation?.type==="buy_in"){lostAck=false;return res.destroy();}
+      if(ack===null){res.writeHead(200);return res.end();}
+      return json(ack);
+    }catch(error){fixtureErrors.push(String(error));return json({error:"fixture_failure"},500);}
+  }
+  if(path==="/auth/config") return json({enabled:true,offline_first_version:1,offline_timestamp_version:1});
+  if(path==="/auth/me") return json({user:{id:owner,role:"user"}});
+  if(path==="/account") return json({player:a,onboarding_required:false});
+  if(path==="/sessions/events"){
+    res.writeHead(200,{"content-type":"text/event-stream","cache-control":"no-store"});
+    res.write('event: table\ndata: {"kind":"ready"}\n\n');streams.add(res);
+    req.on("close",()=>streams.delete(res));return;
+  }
+  if(path==="/push/config") return json({enabled:false});
+  if(path==="/sessions/ledger") return json({session:session(),players:rows(),operations:ops});
+  if(path==="/sessions") return json(u.searchParams.has("session_id")?session():[session()]);
+  if(path==="/sessions/players") return json(rows());
+  if(path==="/sessions/operations") return json(ops);
+  if(path==="/sessions/history"){
+    const offset=Number(u.searchParams.get("offset")||0),limit=Number(u.searchParams.get("limit")||50);
+    const revision=String(eventCount),page=ops.slice(offset,offset+limit);
+    return json({operations:page,total:ops.length,has_more:offset+page.length<ops.length,revision});
+  }
+  if(path==="/players") return json(roster);
+  if(path==="/stats/sessions") return json([session()]);
+  if(path==="/stats/players") return json(rows());
+  if(path==="/account/players/available") return json({players:roster});
+  if(path.startsWith("/stats/")||path.startsWith("/players/")||path.startsWith("/account/")) return json([]);
+  if(path==="/blinds-clock") return json({status:"idle",levels:[],remaining_seconds:0,current_level_index:-1});
+  if(["/expenses","/sessions/settlement-transfers"].includes(path))return json([]);
+  const file=path==="/"||path==="/profile"||path.startsWith("/session/")?"index.html":path.startsWith("/static/")?path.slice(8):path.slice(1);
+  const target=resolve(web,file);
+  if(!target.startsWith(resolve(web)+sep))return json({},400);
+  try{
+    const content=await readFile(target),type={".js":"application/javascript",".html":"text/html",".css":"text/css",".svg":"image/svg+xml",".webmanifest":"application/manifest+json",".png":"image/png"};
+    res.writeHead(200,{"content-type":type[extname(target)]||"application/octet-stream"});
+    res.end(content);
+  }catch{return json({},404);}
+});
+await new Promise(r=>server.listen(0,"127.0.0.1",r));
+const origin = "http://127.0.0.1:" + server.address().port;
+const profile = await mkdtemp(join(tmpdir(),"poker-offline-browser-test-"));
+const proc = spawn(process.env.CHROME_BIN || "chromium", ["--headless=new","--disable-gpu","--disable-background-networking",
+  "--disable-component-update","--disable-extensions","--no-proxy-server","--no-first-run",
+  "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost","--remote-debugging-pipe","--user-data-dir="+profile,
+  "about:blank"], {stdio:["ignore","ignore","ignore","pipe","pipe"]});
+const changes = new Map(), exceptions = [], exited = once(proc,"exit"); let n = 0, buf = "";
+proc.stdio[4].setEncoding("utf8");
+proc.stdio[4].on("data", data => {
+  buf += data; let pos;
+  while ((pos = buf.indexOf("\0")) !== -1) {
+    const msg=JSON.parse(buf.slice(0,pos)); buf=buf.slice(pos+1);
+    if(msg.method === "Runtime.exceptionThrown") exceptions.push(msg.params.exceptionDetails.exception?.description||msg.params.exceptionDetails.text);
+    const waiter=changes.get(msg.id);if(!waiter) continue;
+    changes.delete(msg.id);msg.error?waiter.reject(Error(msg.error.message)):waiter.resolve(msg.result);
+  }
+});
+function cdp(method,params={},sessionId) {
+  const id=++n;
+  return new Promise((resolve,reject) => {
+    const timer=setTimeout(()=>{changes.delete(id);reject(Error("CDP timeout "+method));},6000);
+    changes.set(id,{resolve:x=>{clearTimeout(timer);resolve(x);},reject:x=>{clearTimeout(timer);reject(x);}});
+    proc.stdio[3].write(JSON.stringify({id,method,params,sessionId})+'\0');
+  });
+}
+async function tab(width=390,height=844) {
+  const {targetId} = await cdp("Target.createTarget",{url:"about:blank"});
+  const {sessionId} = await cdp("Target.attachToTarget",{targetId,flatten:true});
+  await cdp("Runtime.enable",{},sessionId); await cdp("Page.enable",{},sessionId);
+  await cdp("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:true,screenWidth:width,screenHeight:height},sessionId);
+  await cdp("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:5},sessionId);
+  await cdp("Network.enable",{},sessionId);
+  await cdp("Page.navigate",{url:origin+"/session/"+id},sessionId);
+  return sessionId;
+}
+async function evalJS(t, expression) {
+  const {result,exceptionDetails}=await cdp("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true},t);
+  if(exceptionDetails) throw Error(exceptionDetails.exception?.description || exceptionDetails.text);
+  return result.value;
+}
+async function until(t,expression,label) {
+  let last;
+  for(let i=0;i<500;i++) {
+    try {if(last=await evalJS(t,expression)) return;} catch(e) { last=e.message; }
+    await delay(50);
+  }
+  console.error("diagnostic",await evalJS(t,'[location.pathname,document.body.dataset.screen,document.body.innerText.slice(0,800)]').catch(e=>e.message),exceptions);
+  throw Error("Did not reach "+label+"; last value: "+JSON.stringify(last));
+}
+
+async function point(t,selector){
+  return evalJS(t,`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw new Error("Missing "+${JSON.stringify(selector)});e.scrollIntoView({block:"center"});const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`);
+}
+async function touch(t,xy){
+  await cdp("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:xy[0],y:xy[1]}]},t);
+  await cdp("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]},t);
+}
+const tap=async(t,selector) => touch(t,await point(t,selector));
+
+
+const selector=(name,p)=>`[${name}="${p.player_id}"]`;
+const quick=p=>selector("data-session-quick-buy-player",p);
+const player=p=>selector("data-session-open-player",p);
+const sheetAction=kind=>`[data-session-sheet-action="${kind}"]`;
+const confirm="#modal-confirm-btn", cancel="#modal-cancel-btn", amount='#modal-form input[name="chips"]';
+const modalOpen='!document.querySelector("#modal-root").hidden';
+const stateIs=(t,condition,label)=>until(t,`(async()=>{const {state:s}=await import("/static/js/state.js");return (${condition})})()`,label);
+const testVisible=sel=>`(()=>{const e=document.querySelector(${JSON.stringify(sel)});return !!e && !e.closest('[hidden]') && e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0})()`;
+const visible=(t,sel)=>evalJS(t,testVisible(sel));
+const waitVisible=(t,sel,label)=>until(t,testVisible(sel),label||sel);
+async function noMutationSince(t,attemptsBefore,ledgerBefore){
+  // Let any queued click/commit microtasks and frame work settle, without
+  // testing the network endpoint by bypassing the actual controls.
+  await delay(450);
+  assert.equal(attempts.length,attemptsBefore,"preview or invalid action sent a write");
+  assert.equal(committed.length,ledgerBefore,"preview or invalid action changed server ledger");
+  assert.equal((await journal(t)).length,0,"preview or invalid action queued a durable command");
+}
+async function setAmount(t,value){
+  await evalJS(t,`(()=>{const e=document.querySelector(${JSON.stringify(amount)});if(!e)throw Error("missing amount");e.value=${JSON.stringify(String(value))};e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+}
+const journal=t=>evalJS(t,`import('/static/js/scoped-local-db.js').then(m=>m.scopedClient().readOutboxSessionJournal())`);
+async function waitClean(t,count,total){
+  await stateIs(t,`s.session?.totalChips===${total} && s.sessionPendingCount===0 && s.sessionBlockedCount===0`,"reconciled balance");
+  const stop=Date.now()+15000;
+  while(Date.now()<stop){
+    if(committed.length===count&&session().total_chips===total&&(await journal(t)).length===0)return;
+    if(committed.length>count)throw Error("extra committed requests "+JSON.stringify(committed));
+    await delay(50);
+  }
+  throw Error("not reconciled "+JSON.stringify({committed,session:session(),journal:await journal(t)}));
+}
+async function openSheet(t,p){
+  await tap(t,player(p));
+  await waitVisible(t,'.session-player-sheet',"player-specific actions");
+  assert.match(await evalJS(t,'document.querySelector(".session-player-sheet").textContent'),new RegExp(p.name));
+}
+async function choose(t,kind){
+  await waitVisible(t,sheetAction(kind));await tap(t,sheetAction(kind));
+}
+async function closeDialog(t){
+  if(await visible(t,cancel))await tap(t,cancel);
+  else{
+    await cdp("Input.dispatchKeyEvent",{type:"rawKeyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27},t);
+    await cdp("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27},t);
+  }
+  await until(t,'document.querySelector("#modal-root").hidden',"dialog closed");
+}
+async function targetSizes(t,selectors){
+  return evalJS(t,`(async()=>{
+    await document.fonts.ready;
+    const frame=()=>new Promise(requestAnimationFrame); await frame();await frame();
+    const nodes=${JSON.stringify(selectors)}.flatMap(sel=>[...document.querySelectorAll(sel)])
+      .filter(e=>!e.closest('[hidden]')&&e.getClientRects().length);
+    const finite=nodes.flatMap(e=>e.getAnimations()).filter(a=>a.effect&&Number.isFinite(a.effect.getTiming().iterations));
+    await Promise.allSettled(finite.map(a=>a.finished));await frame();await frame();
+    return nodes.map(e=>{const r=e.getBoundingClientRect();return {text:e.textContent.trim(),w:r.width,h:r.height}});
+  })()`);
+}
+async function assertTargets(t,selectors){
+  const targets=await targetSizes(t,selectors);
+  assert.ok(targets.length>0&&targets.every(({w,h})=>Math.min(w,h)>=44),"Touch targets: "+JSON.stringify(targets));
+}
+async function refresh(t){
+  return evalJS(t,`import('/static/js/ui/session.js').then(m=>m.refreshOpenSession({ledger:true}))`);
+}
+async function setOffline(t,offline){
+  await cdp("Network.emulateNetworkConditions",{offline,latency:0,downloadThroughput:offline?0:-1,uploadThroughput:offline?0:-1},t);
+  await until(t,`navigator.onLine===${!offline}`,"network emulation");
+}
+async function observeDurableBatch(t){
+  // Observe transaction completion, not the implementation's lock or action
+  // method. Both outbox records must become durable in ONE IDB transaction.
+  await evalJS(t,`(()=>{
+    const key="__quickQaTransactions";if(window[key])throw Error("already instrumented");
+    const groups=new WeakMap(),committed=[],proto=IDBObjectStore.prototype, originals={add:proto.add,put:proto.put};
+    for(const method of ["add","put"]){
+      proto[method]=function(value,...args){
+        if(this.name==="outbox"&&value?.kind==="buy_in"&&value?.session_id===${JSON.stringify(id)}){
+          let group=groups.get(this.transaction);
+          if(!group){
+            group=new Set();groups.set(this.transaction,group);
+            this.transaction.addEventListener("complete",()=>committed.push([...group]),{once:true});
+          }
+          group.add(value.request_id);
+        }
+        return originals[method].call(this,value,...args);
+      };
+    }
+    window[key]={committed,restore(){proto.add=originals.add;proto.put=originals.put;delete window[key]}};
+  })()`);
+}
+async function readBatch(t){
+  return evalJS(t,`(()=>{const probe=window.__quickQaTransactions;const result=probe.committed;probe.restore();return result})()`);
+}
+try {
+  const device=await tab(390,844);
+  await stateIs(device,`s.session?.id===${JSON.stringify(id)} && s.session?.totalChips===${roster.length*openingAmount} && s.players.length===7 && s.replayIdentityVerified===true && s.localRuntimeStatus==="available"`,"verified durable table");
+  await until(device,'!!navigator.serviceWorker.controller',"offline shell installed");
+  await until(device,'document.querySelector("#global-sync-bar").hidden',"healthy sync is quiet");
+  const staleMode=await evalJS(device,`[...document.querySelectorAll('[data-session-action-mode]')].some(e=>!e.closest('[hidden]')&&e.getClientRects().length>0)`);
+  assert.equal(staleMode,false,"global rebuy/cashout mode must not be visible");
+  await waitVisible(device,player(a),"player row");
+
+  // Unset standard amount is a configuration flow, never a surprise buy-in.
+  const baseline=roster.length*openingAmount;
+  await tap(device,quick(a));
+  await waitVisible(device,amount,"set explicit session default");
+  assert.equal(await evalJS(device,`document.querySelector(${JSON.stringify(amount)}).value`),"");
+  await closeDialog(device);
+  await noMutationSince(device,0,0);
+  await tap(device,"#session-buy-in-default-btn");
+  await waitVisible(device,amount);
+  await setAmount(device,nominal);
+  await tap(device,confirm);
+  await until(device,'document.querySelector("#modal-root").hidden',"default saved");
+  await noMutationSince(device,0,0);
+  assert.match(await evalJS(device,`document.querySelector(${JSON.stringify(quick(a))}).textContent`),/750/);
+  await assertTargets(device,[quick(a),player(a),"#session-buy-in-default-btn"]);
+
+  // A true physical double tap (same hit point, rapid second tap) must not
+  // become two intentional entries. No extra confirmation modal on standard.
+  const xy=await point(device,quick(a));
+  await touch(device,xy);await delay(35);await touch(device,xy);
+  await waitClean(device,1,baseline+nominal);
+  await delay(450);
+  assert.equal(committed.length,1,"accidental double tap created two entries");
+  assert.equal(attempts.length,1,"ordinary quick action unexpectedly sent multiple requests");
+  assert.equal(committed[0].body.player_id,a.player_id);
+  assert.equal(committed[0].body.chips,nominal);
+  assert.equal(await evalJS(device,'document.querySelector("#modal-root").hidden'),true);
+  await waitVisible(device,"#session-last-record");
+  const own=committed[0].ack.operation_id;
+
+  // A different device's later record cannot change the user-facing undo
+  // target. Simulate only server ledger state, then exercise the actual UI.
+  const unrelated=insert("buy_in",b.player_id,300);
+  await refresh(device);
+  await stateIs(device,`s.operations.some(o=>o.id===${JSON.stringify(unrelated.id)})`,"later unrelated record visible");
+  await waitVisible(device,"#session-undo-last-btn");
+  assert.match(await evalJS(device,'document.querySelector("#session-last-record-text").textContent'),new RegExp(a.name));
+  await tap(device,"#session-undo-last-btn");
+  // Undo either explicitly confirms the identified operation or immediately
+  // reverses it. If a sheet appears it must still identify the same person.
+  await until(device,`!document.querySelector("#modal-root").hidden || (async()=>{const {state:s}=await import("/static/js/state.js");return s.session?.totalChips===${baseline+300}})()`,"targeted undo");
+  if(await evalJS(device,modalOpen)){
+    assert.match(await evalJS(device,'document.querySelector("#modal-root").textContent'),new RegExp(a.name));
+    await tap(device,confirm);
+  }
+  await waitClean(device,2,baseline+300);
+  assert.equal(committed[1].body.target_operation_id,own,"undo reversed an unrelated newer operation");
+  assert.equal(rows().find(p=>p.player_id===b.player_id).buy_in,openingAmount+300);
+
+  // Explicit double: queue offline. Verify exact session/account/player/nominal
+  // and observe a single durable commit containing both *distinct* IDs.
+  await setOffline(device,true);
+  await waitVisible(device,"#global-sync-bar","offline warning is not suppressed");
+  await openSheet(device,c);
+  await assertTargets(device,['.session-player-sheet button']);
+  await observeDurableBatch(device);
+  const twoAttempts=attempts.length,twoCommitted=committed.length;
+  await choose(device,"double");
+  const localTotal=baseline+300+2*nominal;
+  await stateIs(device,`s.session?.totalChips===${localTotal} && s.sessionPendingCount===2`,"explicit double recorded offline");
+  const queued=(await journal(device)).find(x=>x.sessionId===id);
+  assert.ok(queued);
+  assert.equal(queued.commands.length,2);
+  assert.equal(queued.snapshot.session.totalChips,localTotal);
+  assert.ok(queued.commands.every(x=>x.kind==="buy_in"&&x.payload.player_id===c.player_id&&x.payload.chips===nominal));
+  const twoIDs=queued.commands.map(x=>x.request_id);
+  assert.equal(new Set(twoIDs).size,2,"double must have two distinct request ids");
+  const batches=await readBatch(device);
+  assert.equal(batches.length,1,"double writes must become durable in one transaction: "+JSON.stringify(batches));
+  assert.deepEqual(new Set(batches[0]),new Set(twoIDs));
+  assert.equal(attempts.length,twoAttempts,"offline double leaked API requests");
+  assert.equal(committed.length,twoCommitted);
+  // Real service-worker navigation, not a JS state reset.
+  const timeOrigin=await evalJS(device,'performance.timeOrigin');
+  await cdp("Page.reload",{ignoreCache:false},device);
+  await until(device,`performance.timeOrigin!==${timeOrigin}`,"offline document reload");
+  await stateIs(device,`s.session?.totalChips===${localTotal} && s.sessionPendingCount===2`,"restored two durable entries");
+  assert.equal(await evalJS(device,'!!navigator.serviceWorker.controller && performance.getEntriesByType("navigation")[0].workerStart>0 && navigator.onLine===false'),true);
+  const restored=(await journal(device)).find(x=>x.sessionId===id);
+  assert.deepEqual(restored.commands.map(x=>x.request_id),twoIDs);
+  assert.match(await evalJS(device,`document.querySelector(${JSON.stringify(quick(c))}).textContent`),/750/,"session standard not preserved after reload");
+
+  // Intentionally lose the first acknowledgement after committing it. Retry
+  // must not duplicate either entry or substitute a new request ID.
+  lostAck=true;
+  await setOffline(device,false);
+  await evalJS(device,'window.dispatchEvent(new Event("online"))');
+  await waitClean(device,twoCommitted+2,localTotal);
+  const pair=committed.slice(twoCommitted);
+  assert.deepEqual(new Set(pair.map(x=>x.body.request_id)),new Set(twoIDs));
+  assert.ok(pair.every(x=>x.body.player_id===c.player_id&&x.body.chips===nominal));
+  assert.ok(attempts.filter(x=>x.body.request_id===twoIDs[0]).length>=2,"lost ACK was not retried");
+  await until(device,'document.querySelector("#global-sync-bar").hidden',"verified sync quiet after reconciliation");
+
+  // Other amount is an explicit confirmation; invalid amount must never be
+  // queued, and viewport constraints apply on a small iPhone with keyboard.
+  await cdp("Emulation.setDeviceMetricsOverride",{width:375,height:667,deviceScaleFactor:1,mobile:true,screenWidth:375,screenHeight:667},device);
+  let safeAreaTested=false;
+  try {
+    await cdp("Emulation.setSafeAreaInsetsOverride",{insets:{top:44,bottom:34,left:0,right:0}},device);
+    safeAreaTested=true;
+  }catch(error){console.log("CDP safe-area override unavailable:",error.message);}
+  assert.equal(await evalJS(device,'document.documentElement.scrollWidth <= innerWidth+1'),true);
+  await openSheet(device,a);await choose(device,"other");await waitVisible(device,amount);
+  const oldAttempts=attempts.length,oldCommitted=committed.length;
+  await setAmount(device,"0");
+  if(await visible(device,confirm))await tap(device,confirm);
+  await until(device,modalOpen,"invalid zero must leave confirmation open");
+  await noMutationSince(device,oldAttempts,oldCommitted);
+  await setAmount(device,125);
+  await cdp("Emulation.setDeviceMetricsOverride",{width:375,height:390,deviceScaleFactor:1,mobile:true,screenWidth:375,screenHeight:667},device);
+  await until(device,`(()=>{const e=document.querySelector(${JSON.stringify(confirm)}),r=e.getBoundingClientRect(),v=window.visualViewport;
+    return r.height>=44&&r.top>=v.offsetTop&&r.bottom<=v.offsetTop+v.height-(${safeAreaTested}?34:0)+1})()`,"footer fits keyboard and safe area");
+  await assertTargets(device,['#modal-root button']);
+  await tap(device,confirm);
+  await waitClean(device,oldCommitted+1,localTotal+125);
+  assert.equal(committed.at(-1).body.chips,125);
+  await cdp("Emulation.setDeviceMetricsOverride",{width:375,height:667,deviceScaleFactor:1,mobile:true,screenWidth:375,screenHeight:667},device);
+
+  // Cashout never prefills a speculative amount; entire table shortcut is
+  // unavailable while multiple players remain. No zero write before migration.
+  await openSheet(device,a);await choose(device,"cashout");await waitVisible(device,amount);
+  assert.equal(await evalJS(device,`document.querySelector(${JSON.stringify(amount)}).value`),"");
+  const total=session().total_chips;
+  assert.equal(await visible(device,`[data-modal-preset-value="${total}"]`),false,"all-table shortcut must not be presented while multiple players remain");
+  for(const value of [0,-1,total+1]){
+    const before=[attempts.length,committed.length];
+    await setAmount(device,value);if(await visible(device,confirm))await tap(device,confirm);
+    await until(device,modalOpen,"invalid cashout must leave confirmation open");
+    await noMutationSince(device,...before);
+  }
+  await setAmount(device,125);
+  await tap(device,confirm);
+  await waitClean(device,oldCommitted+2,total-125);
+  assert.equal(rows().find(p=>p.player_id===a.player_id).in_game,false);
+  await openSheet(device,a);
+  const cashoutControl=sheetAction("cashout");
+  if(await visible(device,cashoutControl)){
+    assert.equal(await evalJS(device,`document.querySelector(${JSON.stringify(cashoutControl)}).disabled`),true,"exited player can be cashed out twice");
+  }
+  await closeDialog(device);
+  const rejoinBefore=[attempts.length,committed.length];
+  if(await visible(device,quick(a))){
+    await tap(device,quick(a));await until(device,modalOpen,"rejoin requires explicit intent");
+    await closeDialog(device);
+  }
+  await noMutationSince(device,...rejoinBefore);
+
+  await tap(device,"#finish-session-btn");
+  await until(device,modalOpen,"unbalanced finish review");
+  // No finish request must be possible before all chips are accounted for.
+  if(await visible(device,confirm)){
+    const info=await evalJS(device,`(()=>{const e=document.querySelector(${JSON.stringify(confirm)});return {disabled:e.disabled,text:e.textContent}})()`);
+    assert.ok(info.disabled||!/завершить|finish/i.test(info.text),"finish enabled on an unbalanced table");
+  }
+  await closeDialog(device);
+  await noMutationSince(device,...rejoinBefore);
+
+  // Simulate other correctly completed exit records. The remaining player is
+  // the *only* one offered the full-table shortcut; simply opening is read-only.
+  for(const p of rows().filter(p=>p.in_game&&p.player_id!==c.player_id))insert("cash_out",p.player_id,Math.min(p.buy_in,session().total_chips));
+  await refresh(device);const lastTotal=session().total_chips;
+  await stateIs(device,`s.session?.totalChips===${lastTotal} && s.players.filter(p=>p.in_game).length===1`,"only last remaining player");
+  await openSheet(device,c);await choose(device,"cashout");await waitVisible(device,amount);
+  assert.equal(await evalJS(device,`document.querySelector(${JSON.stringify(amount)}).value`),"");
+  await waitVisible(device,`[data-modal-preset-value="${lastTotal}"]`,"last-player full-table shortcut");
+  await tap(device,`[data-modal-preset-value="${lastTotal}"]`);
+  assert.equal(await evalJS(device,`document.querySelector(${JSON.stringify(amount)}).value`),String(lastTotal));
+  await noMutationSince(device,...rejoinBefore);
+  await closeDialog(device);
+  assert.deepEqual(fixtureErrors,[]);
+  assert.deepEqual(exceptions,[]);
+  console.log("PASS quick-table: explicit default; accidental double-tap once; exact target undo; atomic offline 2×, SW reload & lost-ACK reconciliation; 375/390, keyboard and safe area; invalid/cashout/exit/finish review safety.");
+} finally {
+  try {
+    proc.kill("SIGTERM");
+    await Promise.race([exited, delay(2500)]);
+    if (proc.exitCode === null && proc.signalCode === null) {
+      proc.kill("SIGKILL");
+      await Promise.race([exited, delay(1000)]);
+    }
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    await rm(profile,{recursive:true,force:true,maxRetries:8,retryDelay:200});
+  }
+}
