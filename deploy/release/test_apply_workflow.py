@@ -1,4 +1,5 @@
 """Execute the real apply scripts against local stubs; no network, keys or host access."""
+import hashlib
 import pathlib
 import subprocess
 import tempfile
@@ -9,6 +10,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 SHA = "a"*40
 TREE = "b"*40
 DIGEST = "sha256:"+"c"*64
+BUNDLE = b"fixture OCI stream without real image data\x00\xff"
+BUNDLE_SHA = hashlib.sha256(BUNDLE).hexdigest()
+RUN_ID = "123456"
+ATTEMPT = "2"
+ARTIFACT_ID = "987654"
 SECRET_PLACEHOLDERS = {"KNOWN_HOSTS": "fixture-known-placeholder", "DEPLOY_KEY": "fixture-key-placeholder",
                        "RELAY_KNOWN_HOSTS":"fixture-relay-known-placeholder","RELAY_KEY":"fixture-relay-key-placeholder"}
 
@@ -62,17 +68,26 @@ test_cfg "$relay" "identityfile $d/relay-key"
 test_cfg "$relay" "userknownhostsfile $d/relay-known"
 if printf '%s\\n' "$relay" | grep '^proxycommand ' | grep -qv '^proxycommand none$'; then exit 99; fi
 printf '%s\\n' "$5" > "$SSH_CALL"
+if [ "$BRANCH" = dev ]; then cat > "$SSH_STREAM"; fi
 ''')
             for n in ("gh","ssh"):
                 (p/n).chmod(0o700)
+            bundle_dir = p/"poker-dev-download"
+            bundle_dir.mkdir(mode=0o700)
+            (bundle_dir/"verified.tar").write_bytes(BUNDLE)
             env={"PATH": str(p)+":/usr/bin:/bin", "GITHUB_REPOSITORY":"Ishee11/poc",
                  "GITHUB_REF":"refs/heads/"+branch, "GITHUB_SHA":SHA,"REMOTE_SHA":SHA,
                  "TREE":TREE,"DIGEST":DIGEST,"HOST":"example.invalid","RELAY_HOST":"relay.invalid",
                  "GH_TOKEN":"fixture-gh-token", "BRANCH":branch,"SSH_CALL":str(p/"ssh-called"),
+                 "SSH_STREAM":str(p/"ssh-stream"), "RUNNER_TEMP":str(p),
+                 "GITHUB_RUN_ID":RUN_ID,"GITHUB_RUN_ATTEMPT":ATTEMPT,"BUILD_ATTEMPT":ATTEMPT,
+                 "ARTIFACT_ID":ARTIFACT_ID,"BUNDLE_BYTES":str(len(BUNDLE)),"BUNDLE_SHA":BUNDLE_SHA,
                  **SECRET_PLACEHOLDERS,**overrides}
-            script=textwrap.dedent(apply_job(phase).split("        run: |\n",1)[1])
+            script=textwrap.dedent(apply_job(phase).rsplit("        run: |\n",1)[1])
             run=subprocess.run(["/bin/bash","-c",script],env=env,capture_output=True,text=True,timeout=10)
             called=(p/"ssh-called").read_text().strip() if (p/"ssh-called").exists() else None
+            if phase == "dev" and called is not None:
+                self.assertEqual((p/"ssh-stream").read_bytes(), BUNDLE)
             for value in SECRET_PLACEHOLDERS.values():
                 self.assertNotIn(value,run.stdout+run.stderr)
             return run,called
@@ -82,15 +97,22 @@ printf '%s\\n' "$5" > "$SSH_CALL"
             with self.subTest(phase=phase):
                 job=apply_job(phase)
                 self.assertIn(f"environment: poker-{phase}\n",job)
-                self.assertIn("permissions: { contents: read }",job)
-                self.assertNotIn("uses:",job)
+                if phase == "prod":
+                    self.assertIn("permissions: { contents: read }",job)
+                    self.assertNotIn("uses:",job)
+                else:
+                    self.assertIn("permissions: { contents: read, actions: read }",job)
+                    self.assertNotIn("actions/checkout",job)
+                    self.assertEqual(job.count("uses:"),1)
+                    self.assertIn("artifact-ids: ${{ steps.candidate.outputs.artifact_id }}",job)
+                    self.assertIn("skip-decompress: true",job)
                 for label,secret in (("KNOWN_HOSTS","POKER_CD_KNOWN_HOSTS"),("DEPLOY_KEY","POKER_CD_SSH_KEY"),
                                      ("RELAY_KNOWN_HOSTS","POKER_CD_RELAY_KNOWN_HOSTS"),("RELAY_KEY","POKER_CD_RELAY_SSH_KEY")):
                     self.assertIn(f"{label}: ${{{{ secrets.{secret} }}}}",job)
                 self.assertIn("RELAY_HOST: ${{ vars.POKER_CD_RELAY_HOST }}",job)
 
     def test_exact_commands_pinned_two_ssh_legs_and_no_credentials_in_environment(self):
-        for phase,cmd in (("dev",f"stage {SHA} {TREE} {DIGEST}"),("prod",f"promote {SHA} {TREE}")):
+        for phase,cmd in (("dev",f"deploy-stream {SHA} {TREE} {DIGEST} {RUN_ID} {ATTEMPT} {ARTIFACT_ID} {BUNDLE_SHA} {len(BUNDLE)}"),("prod",f"promote {SHA} {TREE}")):
             with self.subTest(phase=phase):
                 run,called=self.exercise(phase)
                 self.assertEqual(run.returncode,0,run.stderr)
@@ -127,3 +149,11 @@ printf '%s\\n' "$5" > "$SSH_CALL"
                     run,called=self.exercise(phase,**overrides)
                     self.assertNotEqual(run.returncode,0)
                     self.assertIsNone(called)
+
+    def test_artifact_drift_or_wrong_attempt_never_reaches_ssh(self):
+        for overrides in ({"BUILD_ATTEMPT":"1"}, {"ARTIFACT_ID":"1,2"}, {"BUNDLE_BYTES":"134217729"},
+                          {"BUNDLE_BYTES":str(len(BUNDLE)+1)}, {"BUNDLE_SHA":"0"*64}, {"GITHUB_RUN_ID":"123;id"}):
+            with self.subTest(overrides=overrides):
+                run,called=self.exercise("dev",**overrides)
+                self.assertNotEqual(run.returncode,0)
+                self.assertIsNone(called)

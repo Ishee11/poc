@@ -28,6 +28,11 @@ jobs:
     permissions: { contents: read, packages: write }
     outputs:
       digest: ${{ steps.image.outputs.digest }}
+      bundle_sha: ${{ steps.bundle.outputs.sha }}
+      bundle_bytes: ${{ steps.bundle.outputs.bytes }}
+      artifact_name: ${{ steps.bundle.outputs.name }}
+      build_attempt: ${{ steps.bundle.outputs.attempt }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -62,21 +67,179 @@ jobs:
           python3 deploy/release/image_smoke.py "$name@$digest"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
+      - name: Produce exact verified OCI bundle
+        timeout-minutes: 10
+        id: bundle
+        shell: bash
+        env:
+          TREE: ${{ needs.gate.outputs.tree }}
+          SCHEMA: ${{ needs.gate.outputs.schema }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ $GITHUB_RUN_ID =~ ^[1-9][0-9]{0,18}$ && $GITHUB_RUN_ATTEMPT =~ ^[1-9][0-9]{0,5}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
+          test "$(git rev-parse HEAD:internal/infra/postgres/migrations)" = "$SCHEMA"
+          index=$(sha256sum web/index.html | cut -d' ' -f1); sw=$(sha256sum web/sw.js | cut -d' ' -f1)
+          umask 077
+          d="$RUNNER_TEMP/poker-dev-bundle"
+          mkdir -m 700 -- "$d"
+          python3 deploy/release/dev_bundle.py --digest "$DIGEST" --sha "$GITHUB_SHA" --tree "$TREE" \
+            --schema "$SCHEMA" --index-sha "$index" --sw-sha "$sw" --output "$d/bundle.tar"
+          sha=$(sha256sum -- "$d/bundle.tar" | cut -d' ' -f1)
+          bytes=$(stat -c %s -- "$d/bundle.tar")
+          [[ $sha =~ ^[0-9a-f]{64}$ && $bytes =~ ^[1-9][0-9]{0,8}$ ]]
+          (( bytes <= 134217728 ))
+          tuple="$GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $GITHUB_SHA $TREE $DIGEST $sha $bytes"
+          name="poker-dev-v1-$(printf '%s' "$tuple" | sha256sum | cut -d' ' -f1)"
+          printf 'sha=%s\nbytes=%s\nname=%s\nattempt=%s\n' "$sha" "$bytes" "$name" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload single immutable OCI bundle
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.bundle.outputs.name }}
+          path: ${{ runner.temp }}/poker-dev-bundle/bundle.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: false
+          archive: true
+
+      - name: Require immutable artifact identifier
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          [[ $ARTIFACT_ID =~ ^[1-9][0-9]{0,18}$ ]]
+
   # Environment-scoped secrets are resolved directly by this job. Do not
   # move them to repository scope or forward them via a reusable workflow.
   apply:
     needs: [gate, build-dev]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions: { contents: read }
+    # Give pre-transfer checks their own budget; the remote apply remains bounded to 15m.
+    timeout-minutes: 25
+    permissions: { contents: read, actions: read }
     environment: poker-dev
     steps:
-      - name: Invoke pre-installed, restricted deployment handler
+      - name: Validate exact same-attempt artifact metadata
+        timeout-minutes: 2
+        id: candidate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TREE: ${{ needs.gate.outputs.tree }}
           DIGEST: ${{ needs.build-dev.outputs.digest }}
+          BUNDLE_SHA: ${{ needs.build-dev.outputs.bundle_sha }}
+          BUNDLE_BYTES: ${{ needs.build-dev.outputs.bundle_bytes }}
+          ARTIFACT_NAME: ${{ needs.build-dev.outputs.artifact_name }}
+          ARTIFACT_ID: ${{ needs.build-dev.outputs.artifact_id }}
+          BUILD_ATTEMPT: ${{ needs.build-dev.outputs.build_attempt }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = Ishee11/poc
+          test "$GITHUB_REF" = refs/heads/dev
+          [[ $TREE =~ ^[0-9a-f]{40}$ && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ && $BUNDLE_SHA =~ ^[0-9a-f]{64}$ ]]
+          [[ $GITHUB_RUN_ID =~ ^[1-9][0-9]{0,18}$ && $GITHUB_RUN_ATTEMPT =~ ^[1-9][0-9]{0,5}$ ]]
+          [[ $ARTIFACT_ID =~ ^[1-9][0-9]{0,18}$ && $BUNDLE_BYTES =~ ^[1-9][0-9]{0,8}$ ]]
+          (( BUNDLE_BYTES <= 134217728 ))
+          test "$BUILD_ATTEMPT" = "$GITHUB_RUN_ATTEMPT" || { echo '::error::Artifact belongs to an earlier build attempt. Re-run all jobs or dispatch a fresh workflow.'; exit 1; }
+          tuple="$GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $GITHUB_SHA $TREE $DIGEST $BUNDLE_SHA $BUNDLE_BYTES"
+          expected="poker-dev-v1-$(printf '%s' "$tuple" | sha256sum | cut -d' ' -f1)"
+          test "$ARTIFACT_NAME" = "$expected"
+          # The host independently checks this proof. Here check before downloading.
+          zip_bytes=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" | jq -er \
+            --arg id "$ARTIFACT_ID" --arg name "$expected" --arg run "$GITHUB_RUN_ID" --arg sha "$GITHUB_SHA" '
+            select((.id|tostring) == $id and .name == $name and .expired == false and
+                   (.workflow_run.id|tostring) == $run and .workflow_run.head_sha == $sha and .workflow_run.head_branch == "dev") |
+            .size_in_bytes | select(type == "number" and . > 0 and . == floor)')
+          [[ $zip_bytes =~ ^[1-9][0-9]{0,8}$ ]]
+          (( zip_bytes <= BUNDLE_BYTES + 1048576 ))
+          umask 077
+          mkdir -m 700 -- "$RUNNER_TEMP/poker-dev-download"
+          printf 'artifact_id=%s\nzip_bytes=%s\n' "$ARTIFACT_ID" "$zip_bytes" >> "$GITHUB_OUTPUT"
+
+      - name: Download exact artifact ID without extraction
+        timeout-minutes: 3
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.candidate.outputs.artifact_id }}
+          path: ${{ runner.temp }}/poker-dev-download
+          skip-decompress: true
+          digest-mismatch: error
+
+      - name: Verify and extract only the bounded OCI file
+        timeout-minutes: 2
+        shell: bash
+        env:
+          BUNDLE_SHA: ${{ needs.build-dev.outputs.bundle_sha }}
+          BUNDLE_BYTES: ${{ needs.build-dev.outputs.bundle_bytes }}
+          ZIP_BYTES: ${{ steps.candidate.outputs.zip_bytes }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re, stat, zipfile
+          def need(ok, reason):
+              if not ok:
+                  raise SystemExit(reason)
+          sha, raw, zipped = (os.environ[k] for k in ('BUNDLE_SHA','BUNDLE_BYTES','ZIP_BYTES'))
+          need(re.fullmatch(r'[0-9a-f]{64}', sha) and re.fullmatch(r'[1-9][0-9]{0,8}', raw)
+               and re.fullmatch(r'[1-9][0-9]{0,8}', zipped), 'invalid artifact identity')
+          raw, zipped = int(raw), int(zipped)
+          need(raw <= 134217728 and zipped <= raw + 1048576, 'artifact size exceeds limit')
+          parent = pathlib.Path(os.environ['RUNNER_TEMP']) / 'poker-dev-download'
+          need(parent.is_dir() and not parent.is_symlink() and parent.stat().st_mode & 0o077 == 0, 'artifact directory not private')
+          files = list(parent.iterdir())
+          need(len(files) == 1 and files[0].is_file() and not files[0].is_symlink(), 'expected one downloaded archive')
+          source = files[0]
+          need(source.stat().st_size == zipped, 'artifact ZIP length mismatch')
+          destination = parent / 'verified.tar'
+          need(not destination.exists() and not destination.is_symlink(), 'unexpected existing output')
+          part = parent / 'verified.tar.part'
+          need(not part.exists() and not part.is_symlink(), 'unexpected partial output')
+          try:
+              with zipfile.ZipFile(source) as bundle:
+                  entries = bundle.infolist()
+                  need(len(entries) == 1, 'expected exactly one ZIP entry')
+                  entry = entries[0]
+                  mode = (entry.external_attr >> 16) & 0o170000
+                  need(entry.filename == 'bundle.tar' and not entry.is_dir() and mode in (0, stat.S_IFREG)
+                       and not (entry.flag_bits & 1) and entry.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                       and entry.file_size == raw and entry.compress_size <= zipped, 'unexpected ZIP member')
+                  actual = hashlib.sha256(); count = 0
+                  with bundle.open(entry) as inp, part.open('xb') as out:
+                      while data := inp.read(262144):
+                          count += len(data)
+                          need(count <= raw, 'artifact expanded above expected length')
+                          actual.update(data); out.write(data)
+                  need(count == raw and actual.hexdigest() == sha, 'OCI bundle digest or length mismatch')
+              part.rename(destination)
+              source.unlink()
+          except SystemExit:
+              part.unlink(missing_ok=True)
+              raise
+          except Exception:
+              part.unlink(missing_ok=True)
+              raise SystemExit('invalid or unreadable artifact ZIP') from None
+          print('Exact bounded OCI bundle verified.')
+          PY
+
+      - name: Invoke pre-installed, restricted deployment handler
+        timeout-minutes: 15
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ needs.gate.outputs.tree }}
+          DIGEST: ${{ needs.build-dev.outputs.digest }}
+          BUNDLE_SHA: ${{ needs.build-dev.outputs.bundle_sha }}
+          BUNDLE_BYTES: ${{ needs.build-dev.outputs.bundle_bytes }}
+          ARTIFACT_ID: ${{ steps.candidate.outputs.artifact_id }}
+          BUILD_ATTEMPT: ${{ needs.build-dev.outputs.build_attempt }}
           HOST: ${{ vars.POKER_CD_HOST }}
           KNOWN_HOSTS: ${{ secrets.POKER_CD_KNOWN_HOSTS }}
           DEPLOY_KEY: ${{ secrets.POKER_CD_SSH_KEY }}
@@ -88,7 +251,15 @@ jobs:
           test "$GITHUB_REPOSITORY" = Ishee11/poc
           test "$GITHUB_REF" = refs/heads/dev
           [[ $TREE =~ ^[0-9a-f]{40}$ && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
-          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ && $BUNDLE_SHA =~ ^[0-9a-f]{64}$ ]]
+          [[ $GITHUB_RUN_ID =~ ^[1-9][0-9]{0,18}$ && $GITHUB_RUN_ATTEMPT =~ ^[1-9][0-9]{0,5}$ ]]
+          [[ $ARTIFACT_ID =~ ^[1-9][0-9]{0,18}$ && $BUNDLE_BYTES =~ ^[1-9][0-9]{0,8}$ ]]
+          (( BUNDLE_BYTES <= 134217728 ))
+          test "$BUILD_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
+          bundle="$RUNNER_TEMP/poker-dev-download/verified.tar"
+          test -f "$bundle" && test ! -L "$bundle"
+          test "$(stat -c %s -- "$bundle")" = "$BUNDLE_BYTES"
+          test "$(sha256sum -- "$bundle" | cut -d' ' -f1)" = "$BUNDLE_SHA"
           [[ $HOST =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo '::error::Missing or invalid POKER_CD_HOST environment variable'; exit 1; }
           test -n "$KNOWN_HOSTS" || { echo '::error::Missing POKER_CD_KNOWN_HOSTS environment secret'; exit 1; }
           test -n "$DEPLOY_KEY" || { echo '::error::Missing POKER_CD_SSH_KEY environment secret'; exit 1; }
@@ -136,4 +307,4 @@ jobs:
           SSH_CONFIG
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev" --jq .object.sha)" = "$GITHUB_SHA"
           unset GH_TOKEN
-          ssh -F "$d/config" -T poker-deployment "stage $GITHUB_SHA $TREE $DIGEST"
+          ssh -F "$d/config" -T poker-deployment "deploy-stream $GITHUB_SHA $TREE $DIGEST $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $ARTIFACT_ID $BUNDLE_SHA $BUNDLE_BYTES" < "$bundle"

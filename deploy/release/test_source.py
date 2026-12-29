@@ -46,6 +46,10 @@ class Source(unittest.TestCase):
         # Branch, tree, both immutable blobs and CI use a single chain budget.
         self.assertEqual(len({opts["deadline"] for _,opts in self.calls}),1)
         self.assertEqual(len(self.calls),6)
+    def test_stream_source_proof_returns_official_fingerprints_not_caller_labels(self):
+        with patch.object(r,"get_official",self.fetch):
+            self.assertEqual(r.source_proof("dev",SHA,TREE,None,[SCHEMA]),(SCHEMA,self.assets))
+        self.assertEqual(len(self.calls),6)
     def test_stale_branch(self):
         self.branch["commit"]["sha"]="f"*40
         with self.assertRaises(r.Refused): self.proof()
