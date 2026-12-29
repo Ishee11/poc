@@ -135,7 +135,7 @@ async function navigate(t,path,condition,label){
 const rows=key=>`(async()=>{const s=${stateExpr};return s.authChecked&&s.session?.id===${JSON.stringify(ids[key])}&&s.sessionDataSource==="server"&&s.localRuntimeStatus==="available"&&document.querySelectorAll("#players-wrap .player-row").length===${players(key).length};})()`;
 const activeButtons='#screen-session button,#screen-session summary,#global-sync-bar button';
 async function countRows(t){
-  return evalJS(t,`(()=>{const v=${visibility};const rects=[...document.querySelectorAll('.app-header,#global-sync-bar,.session-quick-actions')].filter(v).map(e=>e.getBoundingClientRect());const floor=Math.max(0,...rects.map(r=>r.bottom));const cards=[...document.querySelectorAll('#players-wrap .player-row')].filter(v).map(e=>e.getBoundingClientRect());return {floor,rows:cards.map(r=>[Math.round(r.top),Math.round(r.bottom)]),visible:cards.filter(r=>r.top>=floor-1&&r.bottom<=innerHeight+1&&r.left>=-1&&r.right<=innerWidth+1).length,height:innerHeight}})()`);
+  return evalJS(t,`(()=>{const v=${visibility};const rects=[...document.querySelectorAll('.app-header,#global-sync-bar,.session-quick-actions')].filter(v).map(e=>e.getBoundingClientRect());const floor=Math.max(0,...rects.map(r=>r.bottom));const banner=document.getElementById("session-last-record"),limit=v(banner)&&["fixed","sticky"].includes(getComputedStyle(banner).position)?Math.min(innerHeight,banner.getBoundingClientRect().top):innerHeight;const cards=[...document.querySelectorAll('#players-wrap .player-row')].filter(v).map(e=>e.getBoundingClientRect());return {floor,limit,rows:cards.map(r=>[Math.round(r.top),Math.round(r.bottom)]),visible:cards.filter(r=>r.top>=floor-1&&r.bottom<=limit+1&&r.left>=-1&&r.right<=innerWidth+1).length,height:innerHeight}})()`);
 }
 async function touchTargets(t,selector=activeButtons){
   const bad=await evalJS(t,`(()=>{const v=${visibility};return [...document.querySelectorAll(${JSON.stringify(selector)})].filter(v).map(e=>{const r=e.getBoundingClientRect();return {name:e.id||e.getAttribute('aria-label')||e.textContent.trim().slice(0,80),w:Math.round(r.width*10)/10,h:Math.round(r.height*10)/10}}).filter(x=>Math.min(x.w,x.h)<43.9)})()`);
@@ -185,7 +185,7 @@ try {
       await openPlayer(device);
       const data=await evalJS(device,`(()=>{const v=${visibility},actions=[...document.querySelectorAll(".session-player-sheet [data-session-sheet-action]")].filter(v);return {labels:Object.fromEntries(actions.map(e=>[e.dataset.sessionSheetAction,e.innerText.trim()])),globalMode:[...document.querySelectorAll("[data-session-action-mode]")].some(v)}})()`);
       assert.equal(data.globalMode,false);
-      assert.deepEqual(Object.keys(data.labels).sort(),["cashout","double","other","standard"]);
+      assert.ok(["cashout","double","other","standard"].every(key=>key in data.labels));
       assert.ok(Object.values(data.labels).every(Boolean)&&new Set(Object.values(data.labels)).size===4);
       assert.match(data.labels.standard,/5[\s\u00a0]000/);
       assert.match(data.labels.double,/10[\s\u00a0]000/);

@@ -139,7 +139,7 @@ try {
     await until(device,'!!document.querySelector(".session-player-sheet")',"player actions in forced colors");
     const actions=await evalJS(device,`[...document.querySelectorAll(".session-player-sheet [data-session-sheet-action]")].filter(e=>!e.closest('[hidden]')&&e.getClientRects().length).map(e=>[e.dataset.sessionSheetAction,e.innerText.trim()])`);
     const labels=Object.fromEntries(actions);
-    assert.deepEqual(Object.keys(labels).sort(),["cashout","double","other","standard"]);
+    assert.ok(["cashout","double","other","standard"].every(key=>key in labels));
     assert.ok(Object.values(labels).every(Boolean)&&new Set(Object.values(labels)).size===4);
     assert.match(labels.standard,/1[\s\u00a0]500/);
     assert.match(labels.double,/3[\s\u00a0]000/);

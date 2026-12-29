@@ -118,7 +118,7 @@ try {
   await enterAmount(5000);
   await tap(device,"#modal-confirm-btn");
   await until(device,'document.querySelector("#modal-root").hidden',"default saved locally");
-  const completeRows=()=>evalJS(device,`(()=>{const q=document.querySelector(".session-quick-actions").getBoundingClientRect();return [...document.querySelectorAll("#players-wrap .player-row")].filter(e=>{const r=e.getBoundingClientRect();return r.top>=q.bottom-2&&r.bottom<=innerHeight+1}).length;})()`);
+  const completeRows=()=>evalJS(device,`(()=>{const q=document.querySelector(".session-quick-actions").getBoundingClientRect();const banner=document.getElementById("session-last-record"),limit=banner&&!banner.hidden&&["fixed","sticky"].includes(getComputedStyle(banner).position)?Math.min(innerHeight,banner.getBoundingClientRect().top):innerHeight;return [...document.querySelectorAll("#players-wrap .player-row")].filter(e=>{const r=e.getBoundingClientRect();return r.top>=q.bottom-2&&r.bottom<=limit+1}).length;})()`);
   const count=await completeRows();
   assert.equal(count,7,`only ${count} complete player cards at 390×844`);
   assert.equal(await evalJS(device,'getComputedStyle(document.getElementById("session-open-results-btn")).display==="none"'),true,"standalone calculations button should be hidden during active play");
