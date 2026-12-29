@@ -19,13 +19,13 @@ const catalog=names.map((name,i)=>({player_id:"fixture-player-"+i,name,player_na
 let roster=catalog.slice(0,7);
 const [a,b,c,d]=catalog;
 const openingAmount=1000, nominal=750;
-let finishedAt=null, finished=false, eventCount=0, lostAck=false, authEnabled=true, role="user", deleted=false;
+let finishedAt=null, finished=false, eventCount=0, lostAck=false, authEnabled=true, role="user", deleted=false, mayMutate=true;
 const epoch=Date.parse("2026-01-01T10:00:00Z");
 const nextTime=()=>new Date(epoch+(++eventCount)*1000).toISOString();
 const ops=roster.map((p,i)=>({id:"initial-"+i,type:"buy_in",player_id:p.player_id,chips:openingAmount,created_at:nextTime()})).reverse();
 const seen=new Map(), committed=[], attempts=[], fixtureErrors=[], adminAttempts=[];
 function resetFixture(count,accountRole="user"){
-  roster=catalog.slice(0,count);role=accountRole;deleted=false;finished=false;finishedAt=null;
+  roster=catalog.slice(0,count);role=accountRole;deleted=false;finished=false;finishedAt=null;mayMutate=true;
   ops.splice(0,ops.length,...roster.map((p,i)=>({id:"initial-"+i,type:"buy_in",player_id:p.player_id,chips:openingAmount,created_at:nextTime()})).reverse());
   seen.clear();committed.length=0;attempts.length=0;adminAttempts.length=0;
 }
@@ -43,7 +43,7 @@ function session(){
   const all=rows(),total_buy_in=all.reduce((s,p)=>s+p.buy_in,0),total_cash_out=all.reduce((s,p)=>s+p.cash_out,0);
   return {session_id:id,status:finished?"finished":"active",chip_rate:1,big_blind:100,currency:"RUB",
     total_buy_in,total_cash_out,total_chips:total_buy_in-total_cash_out,created_at:new Date(epoch).toISOString(),
-    ...(finished?{finished_at:finishedAt}:{}),can_mutate:true};
+    ...(finished?{finished_at:finishedAt}:{}),can_mutate:mayMutate};
 }
 function insert(type,player_id,chips,extra={}){
   const operation={id:"operation-"+(eventCount+1),type,player_id,chips,created_at:nextTime(),...extra};
@@ -452,7 +452,42 @@ async function compactTableScenario(count,width,height){
   }finally{await cdp("Target.disposeBrowserContext",{browserContextId});}
   console.log(`PASS compact table ${width}×${height}, ${count} players: hidden clutter, accessible menu, preview/cancel safety`);
 }
+async function restrictedTableScenario(accountRole,isFinished){
+  resetFixture(1,accountRole);
+  if(isFinished){insert("cash_out",a.player_id,openingAmount);finished=true;finishedAt=nextTime();}
+  else mayMutate=false;
+  const {browserContextId}=await cdp("Target.createBrowserContext",{});
+  try{
+    const t=await tab(375,667,browserContextId);
+    await stateIs(t,`s.session?.id===${JSON.stringify(id)} && s.session.status===${JSON.stringify(isFinished?"finished":"active")} && s.players.length===1 && s.authChecked && s.adminMode===${accountRole==="admin"} && s.session.canMutate===${mayMutate}`,"restricted fixture");
+    await until(t,'!!navigator.serviceWorker.controller',"fixture shell ready");
+    for(const selector of [nominalAction,addAction,"#finish-session-btn","#session-last-record",quick(a),player(a)])
+      assert.equal(await visible(t,selector),false,`${selector} must not be a gameplay action on restricted/finished table`);
+    assert.equal(await visible(t,deleteAction),false,"delete never permanent");
+    if(isFinished){
+      await waitVisible(t,"#session-finished-preview","finished game results retained");
+      assert.match(await evalJS(t,'document.querySelector("#session-finished-preview").textContent'),/Алексей/);
+      assert.equal(await evalJS(t,'document.querySelector("#session-finished-preview .settlement-balance-row strong").classList.contains("profit-neutral")'),true);
+    }else await waitVisible(t,"#session-read-only-hint","read-only notice remains actionable");
+    if(accountRole==="admin"&&isFinished){
+      await waitVisible(t,menuTrigger,"finished admin menu available");
+      await openTableMenu(t);await waitVisible(t,deleteAction);await assertTargets(t,[menuTrigger,deleteAction]);
+      for(const selector of [nominalAction,addAction])assert.equal(await visible(t,selector),false,"finished menu only administrative actions");
+      await selectTableAction(t,deleteAction);await waitVisible(t,confirm);
+      assert.match(await evalJS(t,'document.querySelector("#modal-description").textContent'),/нельзя отменить|cannot be undone/i);
+      await noMutationSince(t,0,0);await closeDialog(t);
+      assert.equal(await visible(t,deleteAction),false);
+      assert.equal(await evalJS(t,`document.activeElement===document.querySelector(${JSON.stringify(menuTrigger)})`),true);
+    }else{
+      assert.equal(await visible(t,menuTrigger),false,"non-admin read-only/finished table has no empty action menu");
+      assert.equal(await visible(t,"#admin-reopen-session-btn"),false);
+    }
+    await noMutationSince(t,0,0);
+  }finally{await cdp("Target.disposeBrowserContext",{browserContextId});}
+  console.log(`PASS restricted table ${accountRole}, ${isFinished?"finished":"read-only"}: permission and results retained, no writes`);
+}
 try {
+  for(const [accountRole,isFinished] of [["admin",true],["user",true],["user",false]])await restrictedTableScenario(accountRole,isFinished);
   for(const [count,width,height] of [[0,375,667],[0,390,844],[1,375,667],[1,390,844],[12,375,667],[12,390,844]])await compactTableScenario(count,width,height);
   resetFixture(7);
   const device=await tab(390,844);
