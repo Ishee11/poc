@@ -164,6 +164,60 @@ class Orchestration(unittest.TestCase):
             with self.assertRaisesRegex(r.Refused,"transition"): self.stage()
             self.assertNotIn("stop",self.e.calls)
             with patch.dict(CONF,{"compatible_schema_edges":[[old,SCHEMA]]}): self.stage()
+    def test_exact_cached_image_makes_no_registry_pull(self):
+        self.stage()
+        self.promote()
+        self.assertNotIn("pull",self.e.calls)
+        self.assertEqual(self.rec("dev")["image"],self.rec("prod")["image"])
+
+    def test_missing_image_retries_pull_only_before_backup(self):
+        image=self.e.images.pop(REF)
+        original=self.e.docker
+        attempts=[]
+        def docker(*args,**kwargs):
+            if args[0]=="pull":
+                attempts.append((args,kwargs))
+                self.e.calls.append("pull")
+                if len(attempts)==1:
+                    raise subprocess.TimeoutExpired(["docker","pull"],110)
+                self.e.images[REF]=image
+                return QUIET
+            return original(*args,**kwargs)
+        with patch.object(r,"docker",docker),patch.object(r.time,"sleep"):
+            self.stage()
+        self.assertEqual(len(attempts),2)
+        self.assertEqual(attempts[0][1]["timeout"],110)
+        self.assertEqual(attempts[1][0],("pull",REF))
+        self.assertLess(self.e.calls.index("pull"),self.e.calls.index("backup"))
+
+    def test_exhausted_pull_never_reaches_backup_or_stop(self):
+        self.e.images.pop(REF)
+        def docker(*args,**kwargs):
+            self.e.calls.append(args[0])
+            raise subprocess.CalledProcessError(1,["docker","pull"])
+        with patch.object(r,"docker",docker),patch.object(r.time,"sleep"),self.assertRaisesRegex(r.Refused,"bounded pull"):
+            self.stage()
+        self.assertEqual(self.e.calls,["pull","pull"])
+        self.assertEqual(self.e.backups,0)
+
+    def test_staged_prod_image_identity_cannot_drift(self):
+        self.stage()
+        self.e.images[REF]["Id"]="sha256:"+"9"*64
+        with self.assertRaisesRegex(r.Refused,"differs from verified"):
+            self.promote()
+        self.assertEqual(self.e.backups,1)
+        self.assertNotIn("pull",self.e.calls)
+
+    def test_timeout_preflight_never_reaches_mutation(self):
+        fake_clock=[0]
+        def long_backup(t,d):
+            self.e.dump(t,d)
+            fake_clock[0]=601
+        with patch.object(r,"private_dump",long_backup),patch.object(r.time,"monotonic",lambda:fake_clock[0]),self.assertRaisesRegex(r.Refused,"switch time budget"):
+            self.stage()
+        self.assertEqual(self.e.backups,1)
+        self.assertNotIn("stop",self.e.calls)
+
     def test_backup_failure_does_not_stop(self):
         self.e.fail="backup"
         with self.assertRaises(RuntimeError): self.stage()

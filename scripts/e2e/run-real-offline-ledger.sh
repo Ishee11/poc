@@ -4,6 +4,7 @@
 # Requires rootless Podman with docker.io/library/postgres:16-alpine already pulled.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$here/wait-fixture-ready.sh"
 root="$(cd "$here/../.." && pwd)"
 run="$(mktemp -d "${TMPDIR:-/tmp}/poker-real-e2e.XXXXXXXX")"
 umask 077
@@ -61,10 +62,9 @@ test -s "$run/cookie"
   --disable-background-networking --no-proxy-server --host-resolver-rules='MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1' \
   --remote-debugging-address=127.0.0.1 --remote-debugging-port=0 --user-data-dir="$run/chrome" about:blank >"$run/chrome.log" 2>&1 &
 browser=$!
-for ((i=0;i<100;i++)); do
-  test -f "$run/chrome/DevToolsActivePort" && break
-  sleep .1
-done
-test -s "$run/chrome/DevToolsActivePort"
+if ! wait_fixture_ready 30 Chromium "$browser" "$run/chrome/DevToolsActivePort"; then
+  cat "$run/chrome.log" >&2
+  exit 1
+fi
 timeout 120 node "$here/real-offline-ledger.mjs" "$run"
 podman exec "$db" psql -U fixture -d poker_offline_test -Atc "SELECT status,total_buy_in,total_cash_out FROM sessions; SELECT type,count(*) FROM operations GROUP BY type;"

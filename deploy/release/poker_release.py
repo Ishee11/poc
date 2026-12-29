@@ -2,6 +2,7 @@
 """Root-owned, phase-limited release handler for the standalone Poker host. Python >=3.11."""
 import copy
 import dataclasses
+import email.utils
 import fcntl
 import hashlib
 import http.client
@@ -12,9 +13,11 @@ import re
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -248,8 +251,8 @@ def private_dump(t, directory):
 def verify_image(ref, tree, schema, sha=None):
     image = inspect("image", ref)
     labels = image["Config"].get("Labels") or {}
-    need(ref in (image.get("RepoDigests") or []) and image["Architecture"] == "amd64" and
-         image["Os"] == "linux", "registry digest or platform mismatch")
+    need(ref in (image.get("RepoDigests") or []) and re.fullmatch(DIGEST, image["Id"]) and
+         image["Architecture"] == "amd64" and image["Os"] == "linux", "registry digest or platform mismatch")
     need(labels.get("io.poker.tree") == tree and labels.get("io.poker.schema") in schema,
          "unexpected source tree or migrations not reviewed for rollback compatibility")
     revision = labels.get("org.opencontainers.image.revision", "")
@@ -257,6 +260,27 @@ def verify_image(ref, tree, schema, sha=None):
     assets = [labels.get("io.poker.index", ""), labels.get("io.poker.sw", "")]
     need(all(re.fullmatch(HASH, h) for h in assets), "image lacks asset fingerprints")
     return image["Id"], assets, labels["io.poker.schema"]
+
+
+def ensure_candidate(ref, tree, schema, sha=None):
+    """Reuse only an exact, locally verified immutable ref; otherwise pull at most twice."""
+    try:
+        return verify_image(ref, tree, schema, sha)
+    except subprocess.CalledProcessError:
+        pass
+    # Pulls are allowed only before the DB backup and app switch. An interrupted
+    # client may leave the exact image available; re-inspect rather than guessing.
+    for attempt in range(2):
+        try:
+            docker("pull", ref, stdout=subprocess.DEVNULL, timeout=110)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            pass
+        try:
+            return verify_image(ref, tree, schema, sha)
+        except subprocess.CalledProcessError:
+            if attempt == 0:
+                time.sleep(2)
+    raise Refused("candidate image unavailable after bounded pull attempts; nothing switched")
 
 
 def save_status(d, name):
@@ -317,53 +341,118 @@ GITHUB_API = "https://api.github.com/repos/Ishee11/poc"
 GITHUB_RAW = "https://raw.githubusercontent.com/Ishee11/poc"
 
 
-def get_official(url, maximum=3*1024*1024):
-    # Fixed destinations only; no token, no arbitrary origin, no redirect, bounded timeout and body.
+SOURCE_ATTEMPTS = 3
+SOURCE_TIMEOUT = 18
+SOURCE_CALL_BUDGET = 60
+SOURCE_CHAIN_BUDGET = 180
+MAX_RETRY_AFTER = 10
+
+
+def retry_after(value):
+    """Seconds to wait, including HTTP-date; invalid/missing headers use normal backoff."""
+    if value is None:
+        return None
     try:
-        req = urllib.request.Request(url, headers={"User-Agent":"poker-cd-source-verifier/1",
-                                                  "Accept":"application/vnd.github+json"})
-        with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect).open(req, timeout=8) as resp:
-            body = resp.read(maximum+1)
-            need(resp.status == 200 and len(body) <= maximum, "source verification response invalid")
-            return body
-    except (OSError, ValueError):
-        raise Refused("source verification unavailable; no deployment permitted") from None
+        return max(0, int(value))
+    except (ValueError, TypeError):
+        try:
+            return max(0, email.utils.parsedate_to_datetime(value).timestamp() - time.time())
+        except (ValueError, TypeError, OverflowError, AttributeError):
+            return None
 
 
-def current_head(phase, sha, tree):
+def transient_network(error):
+    # A certificate or other TLS authentication error is not transient.
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    return isinstance(reason, OSError) and not isinstance(reason, ssl.SSLError)
+
+
+def get_official(url, maximum=3*1024*1024, deadline=None):
+    # Fixed destinations only; no token, no arbitrary origin, no redirect, TLS
+    # verification, bounded retries/response size. All output is intentionally static.
+    parsed = urllib.parse.urlsplit(url)
+    allowed = (parsed.netloc == "api.github.com" and parsed.path.startswith("/repos/Ishee11/poc/")) or (
+               parsed.netloc == "raw.githubusercontent.com" and parsed.path.startswith("/Ishee11/poc/"))
+    need(parsed.scheme == "https" and allowed and not parsed.fragment, "invalid source verification origin")
+    end = min(deadline if deadline is not None else float("inf"), time.monotonic()+SOURCE_CALL_BUDGET)
+    for attempt in range(SOURCE_ATTEMPTS):
+        left = end-time.monotonic()
+        need(left > 0, "source verification retry budget exhausted; no deployment permitted")
+        attempt_end = time.monotonic()+min(SOURCE_TIMEOUT,left)
+        delay = 2**attempt
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent":"poker-cd-source-verifier/1",
+                                                      "Accept":"application/vnd.github+json"})
+            with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect).open(
+                    req, timeout=min(SOURCE_TIMEOUT,left)) as resp:
+                need(resp.status == 200, "source verification response invalid")
+                chunks = bytearray()
+                while len(chunks) <= maximum:
+                    if time.monotonic() >= attempt_end:
+                        raise TimeoutError("source body deadline")
+                    chunk = resp.read1(min(65536, maximum+1-len(chunks)))
+                    if not chunk:
+                        break
+                    chunks.extend(chunk)
+                need(len(chunks) <= maximum, "source verification response invalid")
+                if time.monotonic() >= attempt_end:
+                    raise TimeoutError("source body deadline")
+                return bytes(chunks)
+        except urllib.error.HTTPError as error:
+            status = error.code
+            wait = retry_after(error.headers.get("Retry-After") if error.headers else None)
+            error.close()
+            # Forbidden/unauthorized, missing resources and redirects fail closed.
+            need(status == 429 or 500 <= status <= 599,
+                 f"source HTTP status {status} refused; no deployment permitted")
+            if wait is not None:
+                need(wait <= MAX_RETRY_AFTER, "source retry-after exceeds verification budget; no deployment permitted")
+                delay = max(delay, wait)
+        except (OSError, ValueError) as error:
+            need(transient_network(error), "source verification transport refused; no deployment permitted")
+        if attempt+1 == SOURCE_ATTEMPTS or time.monotonic()+delay >= end:
+            break
+        time.sleep(delay)
+    raise Refused("source verification unavailable after bounded retries; no deployment permitted")
+
+
+def current_head(phase, sha, tree, deadline=None):
     branch = "dev" if phase == "dev" else "master"
-    data = json.loads(get_official(GITHUB_API+"/branches/"+branch))
+    data = json.loads(get_official(GITHUB_API+"/branches/"+branch, deadline=deadline))
     need(data["name"] == branch and data["commit"]["sha"] == sha and
          data["commit"]["commit"]["tree"]["sha"] == tree, "host rejected obsolete branch/commit/tree")
     return branch
 
 
 def source_proof(phase, sha, tree, image_assets, approved):
-    branch = current_head(phase, sha, tree)
-    tree_doc = json.loads(get_official(GITHUB_API+"/git/trees/"+tree+"?recursive=1"))
+    deadline = time.monotonic()+SOURCE_CHAIN_BUDGET
+    branch = current_head(phase, sha, tree, deadline)
+    tree_doc = json.loads(get_official(GITHUB_API+"/git/trees/"+tree+"?recursive=1", deadline=deadline))
     paths = {i["path"]:i for i in tree_doc["tree"]}
     expected = paths.get("internal/infra/postgres/migrations", {})
     need(tree_doc["sha"] == tree and not tree_doc["truncated"] and expected.get("type") == "tree"
          and expected.get("sha") in approved, "actual migration tree was not approved")
     for path, want in zip(("web/index.html","web/sw.js"), image_assets):
-        content = get_official(GITHUB_RAW+"/"+sha+"/"+path)
+        content = get_official(GITHUB_RAW+"/"+sha+"/"+path, deadline=deadline)
         blob = hashlib.sha1(f"blob {len(content)}\0".encode()+content).hexdigest()  # Git object ID, not a credential.
         need(paths[path]["type"] == "blob" and paths[path]["sha"] == blob and
              hashlib.sha256(content).hexdigest() == want, "image assets disagree with official commit")
     q = urllib.parse.urlencode({"branch":branch, "head_sha":sha, "event":"push", "per_page":5})
-    runs = json.loads(get_official(GITHUB_API+"/actions/workflows/ci.yml/runs?"+q))["workflow_runs"]
+    runs = json.loads(get_official(GITHUB_API+"/actions/workflows/ci.yml/runs?"+q, deadline=deadline))["workflow_runs"]
     runs = [i for i in runs if i["event"] == "push" and i["head_sha"] == sha and i["head_branch"] == branch
             and i["head_repository"]["full_name"].lower() == "ishee11/poc"]
     need(bool(runs), "no trusted push CI run")
     run = max(runs,key=lambda i:i["id"])
     need(run["status"]=="completed" and run["conclusion"]=="success", "push CI not green")
-    jobs = json.loads(get_official(GITHUB_API+f"/actions/runs/{int(run['id'])}/jobs?filter=latest&per_page=100"))["jobs"]
+    jobs = json.loads(get_official(GITHUB_API+f"/actions/runs/{int(run['id'])}/jobs?filter=latest&per_page=100", deadline=deadline))["jobs"]
     need({"lint","test","web-check","release-contract"} <=
          {job["name"] for job in jobs if job.get("conclusion")=="success"}, "required CI jobs did not pass")
     return expected["sha"]
 
 
 def release(phase, verb, sha, tree, registry_digest, root, cfg):
+    # Reserve five minutes in the 15-minute apply job for switch and rollback.
+    switch_deadline = time.monotonic()+10*60
     t = TARGETS[phase]
     pointer = root/(phase+"-current.json")
     pending = root/(phase+"-pending.json")
@@ -391,12 +480,14 @@ def release(phase, verb, sha, tree, registry_digest, root, cfg):
         pending.unlink()
         return
     current_head(phase, sha, tree)  # Reject stale requests before pulling any image.
+    staged = None
     if phase == "prod":
-        registry_digest = select_dev_verified(root, tree)["ref"].split("@")[1]
+        staged = select_dev_verified(root, tree)
+        registry_digest = staged["ref"].split("@")[1]
     ref = REPO+"@"+registry_digest
     need(shutil.disk_usage(root).free > 2 * 1024**3, "insufficient free disk; nothing pruned")
-    docker("pull", ref, stdout=subprocess.DEVNULL)
-    image_id, assets, image_schema = verify_image(ref, tree, cfg["approved_schema_trees"], sha if phase == "dev" else None)
+    image_id, assets, image_schema = ensure_candidate(ref, tree, cfg["approved_schema_trees"], sha if phase == "dev" else None)
+    need(staged is None or image_id == staged["image"], "candidate image differs from verified live dev receipt")
     need(source_proof(phase, sha, tree, assets, cfg["approved_schema_trees"]) == image_schema,
          "image migration label differs from reviewed source")
     a, db = inspect("container", t.app), inspect("container", t.db)
@@ -440,6 +531,7 @@ def release(phase, verb, sha, tree, registry_digest, root, cfg):
     need(latest["Id"] == a["Id"] and latest_db["Id"] == db["Id"] and
          latest["Config"] == a["Config"] and latest["HostConfig"] == a["HostConfig"],
          "live containers changed during backup; nothing switched")
+    need(time.monotonic() < switch_deadline, "preflight exceeded switch time budget; nothing switched")
     oldname = t.app+"-rollback-"+token.rsplit("-",1)[1][:12]
     s = {"phase":phase,"sha":sha,"tree":tree,"ref":ref,"image":image_id,"assets":assets,
          "old":a["Id"],"old_image":a["Image"],"schema":image_schema,"old_schema":previous_schema,

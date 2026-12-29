@@ -4,6 +4,7 @@
 # Data, API and browser profile are disposable. No access to production or personal browser.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$here/wait-fixture-ready.sh"
 run="$(mktemp -d "${TMPDIR:-/tmp}/poker-ledger-e2e.XXXXXXXX")"
 server= browser=
 cleanup() {
@@ -33,11 +34,10 @@ python3 "$here/offline-ledger-fixture.py" "$run" >"$run/fixture.log" 2>&1 & serv
   '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost' \
   --remote-debugging-address=127.0.0.1 --remote-debugging-port=0 --user-data-dir="$run/chrome-test" \
   about:blank >"$run/chromium.log" 2>&1 & browser=$!
-for ((i=0;i<100;i++)); do
-  [[ -s "$run/mock-port" && -s "$run/chrome-test/DevToolsActivePort" ]] && break
-  sleep .1
-done
-if ! [[ -s "$run/mock-port" && -s "$run/chrome-test/DevToolsActivePort" ]]; then
+# Shared CI runners can take >10s to publish DevToolsActivePort. Wait only
+# for startup; do not extend any offline/HTTP/DOM assertion timeout.
+if ! wait_fixture_ready 30 fixture-server "$server" "$run/mock-port" \
+                           Chromium "$browser" "$run/chrome-test/DevToolsActivePort"; then
   cat "$run/fixture.log" "$run/chromium.log" >&2
   exit 1
 fi

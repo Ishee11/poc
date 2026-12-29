@@ -1217,13 +1217,11 @@ function settlementPresentation(derived) {
   const rows = [...derived.balances.entries()].sort((a,b)=>b[1]-a[1]);
   const balances = rows.map(([pid, amount])=>
     `<div class="settlement-balance-row"><span>${escapeHtml(findPlayerName(pid))}</span><strong class="${amount > 0 ? "profit-positive" : amount < 0 ? "profit-negative" : "profit-neutral"}">${escapeHtml(amountText(amount))}</strong></div>`).join("");
-  const transfers=derived.transfers.map(x=> `<div class="settlement-transfer-row"><span>${escapeHtml(findPlayerName(x.from))} → ${escapeHtml(findPlayerName(x.to))}</span><strong>${escapeHtml(formatMinorMoney(x.minorAmount,state.session.currency))}</strong></div>`).join("");
+  // Keep gameSettlement's calculation and durable archive unchanged. The UI
+  // presents each player's game result only, never recommendations to pay.
   return `${msg ? `<p class="hint settlement-preliminary" role="status">${escapeHtml(t(msg))}</p>` : ""}
-    <div class="settlement-grid settlement-compact"><div><h4>${escapeHtml(t("settlement.balances"))} <small>${rows.length}</small></h4>
-      <div class="settlement-row-list">${balances||`<p class="empty-inline">${escapeHtml(t("common.noData"))}</p>`}</div></div>
-      <div><h4>${escapeHtml(t("settlement.transfers"))} <small>${derived.transfers.length}</small></h4>
-        <p class="hint settlement-transfer-note">${escapeHtml(t("settlement.noPayment"))}</p>
-        <div class="settlement-row-list">${transfers||`<p class="empty-inline">${escapeHtml(t("settlement.noTransfers"))}</p>`}</div></div></div>
+    <div class="settlement-grid settlement-compact settlement-balances-only"><div><h4>${escapeHtml(t("settlement.balances"))} <small>${rows.length}</small></h4>
+      <div class="settlement-row-list">${balances||`<p class="empty-inline">${escapeHtml(t("common.noData"))}</p>`}</div></div></div>
       ${derived.rounded ? `<p class="hint">${escapeHtml(t("settlement.rounding"))}</p>` : ""}`;
 }
 
@@ -1238,13 +1236,17 @@ export function renderSettlement() {
   const compact=["final", "provisional"].includes(derived.status);
   if (preview) { preview.hidden=!compact; preview.innerHTML=compact ? markup : ""; }
   if (screen) { screen.dataset.finalView=String(compact); screen.dataset.finalState=derived.status; }
+  // The legacy read-only archive remains on the direct results route;
+  // no transfer section or archive link is exposed on the finished table.
   const archive=document.getElementById("session-historical-transfers");
-  if(archive) archive.hidden=!compact;
+  if(archive) { archive.hidden=true; archive.open=false; }
   const roster=document.getElementById("finished-roster-details"), summary=document.getElementById("finished-roster-summary");
   if (roster && summary) {
-    const mode=compact ? `finished:${state.activeSessionId}` : "full";
-    if (roster.dataset.mode!==mode) { roster.dataset.mode=mode; roster.open=!compact; }
-    summary.hidden=!compact;
+    // A settled table already displays every player's signed result above.
+    // Keep the underlying roster for active or unresolved tables only.
+    roster.hidden=compact;
+    roster.open=!compact;
+    summary.hidden=true;
   }
   renderCalculationTitles(compact);
 }
