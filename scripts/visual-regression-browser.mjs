@@ -12,18 +12,18 @@ import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 
 const web = fileURLToPath(new URL("../web/", import.meta.url));
-const ids={active:"1330ca69-a27a-4f48-984e-09cfea725d21",finished:"1330ca69-a27a-4f48-984e-09cfea725d22",empty:"1330ca69-a27a-4f48-984e-09cfea725d23",stress:"1330ca69-a27a-4f48-984e-09cfea725d24"};
+const ids={live:"1330ca69-a27a-4f48-984e-09cfea725d25",active:"1330ca69-a27a-4f48-984e-09cfea725d21",finished:"1330ca69-a27a-4f48-984e-09cfea725d22",empty:"1330ca69-a27a-4f48-984e-09cfea725d23",stress:"1330ca69-a27a-4f48-984e-09cfea725d24"};
 const names=["Алексей","Борис","Владимир","Геннадий","Дмитрий","Евгений","Константин"];
 const longName="СинтетическоеСверхдлинноеИмяИгрокаБезПробелов".repeat(2);
 const players=(key)=>key==="empty"?[]:names.map((name,i)=>{
   const buy=key==="stress"?123456789:5000;
-  const cash=key==="finished"?[2000,11000,5000,5000,5000,4000,3000][i]:0;
+  const cash=key==="live"?[0,6500,5000,0,0,0,0][i]:key==="finished"?[2000,11000,5000,5000,5000,4000,3000][i]:0;
   const n=key==="stress"&&i===0?longName:name;
-  return {player_id:"8bb7e35e-0e61-47d9-95cc-22d65b26860"+i,name:n,player_name:n,in_game:key!=="finished",buy_in:buy,cash_out:cash,profit_money:cash-buy,profit_chips:cash-buy,sessions_count:1};
+  return {player_id:"8bb7e35e-0e61-47d9-95cc-22d65b26860"+i,name:n,player_name:n,rank:key==="live"?{code:"shark",label:"Акула"}:undefined,in_game:key!=="finished"&&!cash,buy_in:buy,cash_out:cash,profit_money:cash-buy,profit_chips:cash-buy,sessions_count:1};
 });
 function fixture(key) {
   const p=players(key), done=key==="finished", total_buy_in=p.reduce((s,x)=>s+x.buy_in,0),total_cash_out=p.reduce((s,x)=>s+x.cash_out,0);
-  return {session:{session_id:ids[key],status:done?"finished":"active",chip_rate:1,big_blind:100,currency:"RUB",total_buy_in,total_cash_out,total_chips:total_buy_in-total_cash_out,created_at:"2026-01-01T10:00:00Z",finished_at:done?"2026-01-01T13:00:00Z":undefined,can_mutate:true},
+  return {session:{session_id:ids[key],status:done?"finished":"active",chip_rate:key==="live"?10:1,big_blind:100,currency:"RUB",total_buy_in,total_cash_out,total_chips:total_buy_in-total_cash_out,created_at:"2026-01-01T10:00:00Z",finished_at:done?"2026-01-01T13:00:00Z":undefined,can_mutate:true},
     players:p,operations:p.map((x,i)=>({id:"9330ca69-a27a-4f48-984e-09cfea725d2"+i,type:"buy_in",player_id:x.player_id,chips:x.buy_in,created_at:"2026-01-01T10:0"+i+":00Z"})).reverse()};
 }
 const sessions=Object.fromEntries(Object.keys(ids).map(k=>[ids[k],fixture(k)]));
@@ -273,14 +273,27 @@ try {
       const stale=await evalJS(device,`(async()=>{const s=${stateExpr},e=document.querySelector('#lobby-cache-status');return{status:s.lobbyViewStatus,ids:s.overviewSessionPageItems.map(x=>x.session_id),hidden:e.hidden,retry:!!e.querySelector('button')}})()`);assert.deepEqual(stale,{status:"cached",ids:before,hidden:false,retry:true});
     } finally {viewFailure=false;}
   });
+  await navigate(device,"/session/"+ids.live,rows("live"),"partial cash-outs at ten chips per ruble");
+  await check("active ranks, statuses and signed cash balances follow the game rate",async()=>{
+    const result=await evalJS(device,`(()=>{
+      const v=${visibility};
+      return [...document.querySelectorAll('#players-wrap .player-row')].slice(0,3).map(row=>{
+        const money=row.querySelector('[data-player-profit]');
+        const status=row.querySelector('[data-player-status]');
+        return [v(row.querySelector('.player-rank-shark')),v(status),status.classList.contains('in-game'),v(money),money.className,money.textContent.replaceAll(' ','').replaceAll(' ','')];
+      });
+    })()`);
+    assert.deepEqual(result,[
+      [true,true,true,true,"profit-negative","−500₽"],
+      [true,true,false,true,"profit-positive","+150₽"],
+      [true,true,false,true,"profit-neutral","0₽"]
+    ]);
+    await noOverflow(device);
+  });
   await navigate(device,"/session/"+ids.empty,rows("empty"),"empty active fixture");
   await check("empty game: no phantom rows, add-player enabled, zero remainder genuine",async()=>{
-    await tap(device,"#session-actions-more > summary");
-    await until(device,'document.querySelector("#session-actions-more").open',"empty table actions expanded");
     assert.equal(await evalJS(device,`(()=>{const v=${visibility};const e=document.querySelector('#session-add-player-btn');return v(e)&&!e.disabled&&document.querySelectorAll('#players-wrap .player-row').length===0})()`),true);
     assert.equal(digits(await evalJS(device,"document.getElementById('stat-total-chips').innerText")),"0");await noOverflow(device);
-    await tap(device,"#session-actions-more > summary");
-    await until(device,'!document.querySelector("#session-actions-more").open',"empty actions collapsed");
   });
   await navigate(device,"/session/"+ids.stress,rows("stress"),"long-name large-sum game");
   await check("stress: very long name and 864197523 chips do not overlap action targets",async()=>{

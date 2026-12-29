@@ -1,4 +1,4 @@
-import { gameSettlement,formatMinorMoney } from "../game-settlement.js";
+import { gameSettlement,formatMinorMoney,liveBalanceMinor } from "../game-settlement.js";
 import {readBuyInNominal,quickBuyGuard,quickBuyKey} from "../session-workflow.js";
 import { playedStartAt } from "../game-time.js";
 import { accountScope, gameWritesSupported, hasOfflineGrant } from "../offline-identity.js";
@@ -481,7 +481,8 @@ function updateText(node, text) {
 }
 
 function updateSessionPlayerRow(view, player, mutable, nominal, settlement, pendingCount) {
-  const profit = settlement.balances.get(playerId(player));
+  const active = state.session?.status === "active";
+  const profit = active ? liveBalanceMinor(player, state.session.chipRate) : settlement.balances.get(playerId(player));
   view.row.className = `player-row clickable-row ${player.in_game ? "is-in-game" : "is-settled"}`;
   const name=getPlayerName(player);
   updateText(view.name,name);
@@ -502,18 +503,21 @@ function updateSessionPlayerRow(view, player, mutable, nominal, settlement, pend
     view.rank.innerHTML = rankMarkup;
     view.rankMarkup = rankMarkup;
   }
-  view.rank.hidden = mutable || !rankMarkup;
+  view.rank.hidden = !rankMarkup;
   updateText(view.buyInLabel, `${t(mutable?"session.totalBuyIn":"common.buyIn")}:`);
   updateText(view.paidLabel, `${t("common.cashOut")}:`);
   updateText(view.buyIn, formatNumber(player.buy_in));
   updateText(view.paid, formatNumber(player.cash_out));
   view.paid.closest(".session-roster-amount").hidden=mutable&&Number(player.cash_out)===0;
   view.profit.hidden = !Number.isSafeInteger(profit);
-  updateText(view.profit, Number.isSafeInteger(profit)?`${t("common.profit")}: ${formatMinorMoney(profit, state.session?.currency)}`:"");
+  const money = formatMinorMoney(profit, state.session?.currency);
+  updateText(view.profit, view.profit.hidden ? "" : active
+    ? (profit > 0 ? "+" : "") + money
+    : `${t("common.profit")}: ${money}`);
   view.profit.className = profitTone(profit);
   view.pending.hidden=!pendingCount;
   updateText(view.pending,pendingCount?t("sync.playerPending",{count:pendingCount}):"");
-  view.status.hidden=mutable&&Boolean(player.in_game);
+  view.status.hidden=false;
   updateText(view.status, t(player.in_game ? "common.inGame" : "common.settled"));
   view.status.className = `player-status ${player.in_game ? "in-game" : "settled"}`;
   view.primary.hidden=!mutable;

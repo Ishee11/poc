@@ -788,8 +788,9 @@ export function renderSession() {
     card.setAttribute("role", state.adminMode ? "button" : "presentation");
     card.setAttribute("title", state.adminMode ? t("admin.editSessionConfig") : "");
   });
-  if (finishButton) finishButton.disabled = !isActive || !canMutate;
-  if (finishActions) finishActions.hidden = !isActive || !canMutate;
+  const canFinish = isActive && canMutate && session.totalChips === 0;
+  if (finishButton) finishButton.disabled = !canFinish;
+  if (finishActions) finishActions.hidden = !canFinish;
   if (playerActionsHint) playerActionsHint.hidden = !isActive || !canMutate;
   if (playerActionSwitch) playerActionSwitch.hidden = true;
   renderTableWorkflowControls(isActive&&canMutate);

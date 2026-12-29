@@ -171,7 +171,7 @@ try {
   // This is a new deliberate gesture, not a second touch falling through
   // from the recently dismissed player-action sheet.
   await delay(350);
-  await openTableMenu();await tap(device,"#session-add-player-btn");
+  await tap(device,"#session-add-player-btn");
   await until(device,'!!document.querySelector("#modal-form select")', "add player dialog");
   await evalJS(device,'(()=>{const e=document.querySelector("#modal-form select");e.value="__new__";e.dispatchEvent(new Event("change",{bubbles:true}));})()');
   // Simulated available screen after the keyboard appears: footer must be
