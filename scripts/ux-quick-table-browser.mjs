@@ -29,6 +29,7 @@ function resetFixture(count,accountRole="user"){
   ops.splice(0,ops.length,...roster.map((p,i)=>({id:"initial-"+i,type:"buy_in",player_id:p.player_id,chips:openingAmount,created_at:nextTime()})).reverse());
   seen.clear();committed.length=0;attempts.length=0;adminAttempts.length=0;
 }
+let holdNextBuyAck=null;
 const streams=new Set();
 function rows(){
   const reversed=new Set(ops.filter(o=>o.type==="reversal").map(o=>o.reference_id));
@@ -105,6 +106,9 @@ const server=createServer(async(req,res)=>{
       }else throw Error("unexpected mutation "+path);
       seen.set(body.request_id,{path,body,ack});committed.push({path,body,ack});
       if(lostAck&&operation?.type==="buy_in"){lostAck=false;return res.destroy();}
+      if(holdNextBuyAck&&operation?.type==="buy_in"){
+        const held=holdNextBuyAck;holdNextBuyAck=null;await held;
+      }
       if(ack===null){res.writeHead(200);return res.end();}
       return json(ack);
     }catch(error){fixtureErrors.push(String(error));return json({error:"fixture_failure"},500);}
@@ -589,9 +593,32 @@ try {
 
   // A true physical double tap (same hit point, rapid second tap) must not
   // become two intentional entries. No extra confirmation modal on standard.
+  // Hold a real server acknowledgement after its single durable mutation to
+  // exercise ordinary healthy syncing, rather than relying on luck to catch
+  // UI movement between the physical touches. Geometry must stay stable even
+  // when the local pending projection and verified server view alternate.
   const xy=await point(device,quick(a));
-  await touch(device,xy);await delay(35);await touch(device,xy);
+  const geometry=()=>evalJS(device,`(async()=>{
+    await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
+    const nodes=[...document.querySelectorAll('#players-wrap .player-row')];
+    return {rows:nodes.map(e=>{const r=e.getBoundingClientRect();return [r.x,r.y+scrollY,r.width,r.height]}),sync:[...document.querySelectorAll('#global-sync-bar,#session-sync-status,#session-sync-status-detail')].map(e=>[e.id,e.hidden,Math.round(e.getBoundingClientRect().height)])};
+  })()`);
+  const beforeAck=await geometry();let releaseAck;
+  holdNextBuyAck=new Promise(resolve=>releaseAck=resolve);
+  let pendingGeometry;
+  try{
+    await touch(device,xy);await delay(35);await touch(device,xy);
+    await stateIs(device,`s.session?.totalChips===${baseline+nominal}&&s.sessionPendingCount===1`,"durable buy-in while online server response is held");
+    const deadline=Date.now()+5000;while(holdNextBuyAck&&Date.now()<deadline)await delay(20);
+    assert.equal(holdNextBuyAck,null,"synthetic server received the one buy-in and held its response");
+    assert.equal(committed.length,1);
+    pendingGeometry=await geometry();
+  }finally{releaseAck();holdNextBuyAck=null;}
   await waitClean(device,1,baseline+nominal);
+  await until(device,'document.querySelector("#global-sync-bar").hidden',"healthy reconciled table");
+  const afterAck=await geometry();
+  assert.deepEqual(pendingGeometry.rows,beforeAck.rows,"ordinary pending entry shifts player hit targets: "+JSON.stringify([beforeAck,pendingGeometry]));
+  assert.deepEqual(afterAck.rows,beforeAck.rows,"acknowledgement shifts player hit targets: "+JSON.stringify([beforeAck,afterAck]));
   await delay(450);
   assert.equal(committed.length,1,"accidental double tap created two entries");
   assert.equal(attempts.length,1,"ordinary quick action unexpectedly sent multiple requests");
