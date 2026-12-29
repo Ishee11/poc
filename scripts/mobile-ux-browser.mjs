@@ -110,7 +110,7 @@ const tap=async(tab,selector)=>{
 try {
   const device = await tab();
   await until(device,'document.querySelectorAll("#players-wrap .player-row").length===7 && !document.getElementById("session-action-mode-cash-out").disabled', "synthetic game");
-  await until(device,'document.querySelector("#global-sync-bar") && !document.querySelector("#global-sync-bar").hidden', "global sync bar");
+  await until(device,'(async()=>{const s=(await import("/static/js/state.js")).state;return s.sessionDataSource==="server"&&s.localRuntimeStatus==="available"&&s.outboxQueueKnown===true&&document.querySelector("#global-sync-bar")?.hidden===true;})()', "healthy session without informational sync bar");
   const count = await evalJS(device,'[...document.querySelectorAll("#players-wrap .player-row")].filter(e=>e.getBoundingClientRect().top<innerHeight).length');
   assert.ok(count>=6, `only ${count} player cards are visible at 390×844`);
   assert.equal(await evalJS(device,'[...document.querySelectorAll("#players-wrap .row-action:not([hidden]), #session-action-mode-rebuy, #session-action-mode-cash-out")].every(e=>{const r=e.getBoundingClientRect();return Math.min(r.width,r.height)>=44})'),true);

@@ -155,6 +155,7 @@ try {
   await metrics(device,390,844);
   await check("390×844: all seven player cards fully visible, unobscured by sticky actions",async()=>{const r=await countRows(device);assert.equal(r.visible,7,JSON.stringify(r));return JSON.stringify(r.rows)});
   await check("390: minimum 44px active controls; no horizontal page overflow",async()=>{await touchTargets(device);await noOverflow(device);});
+  await check("healthy active game hides informational synchronization bars",async()=>{const shown=await evalJS(device,`(()=>{const v=${visibility};return ["#global-sync-bar","#session-sync-status","#session-sync-status-detail"].filter(s=>v(document.querySelector(s)))})()`);assert.deepEqual(shown,[]);});
   await check("active game has no separate calculations CTA",async()=>{const shown=await evalJS(device,`(()=>{const v=${visibility};return v(document.getElementById("session-open-results-btn"))})()`);assert.equal(shown,false);});
   await metrics(device,375,667);
   await check("375×667: six fully visible players",async()=>{const r=await countRows(device);assert.ok(r.visible>=6,JSON.stringify(r));return JSON.stringify(r.rows)});
@@ -190,7 +191,7 @@ try {
     const primary=await evalJS(device,`(()=>{const v=${visibility};const p=document.querySelector('#stat-total-chips-card');return p&&v(p)?p.innerText:''})()`);
     assert.ok(!primary||!/(^|\n)0\s*$/.test(primary),"finished screen still emphasizes the zero chips-on-table card: "+primary);
   });
-  await check("finished game shows inline settlement, no separate calculations CTA",async()=>{const data=await evalJS(device,`(()=>{const v=${visibility};return{cta:v(document.getElementById("session-open-results-btn")),panel:v(document.querySelector("#session-settlement-panel")),transfers:[...document.querySelectorAll("#settlement-wrap .settlement-transfer-row")].filter(v).length}})()`);assert.equal(data.cta,false);assert.equal(data.panel,true);assert.ok(data.transfers>=1);await noDuplicateId(device);});
+  await check("finished game shows inline settlement, no separate calculations CTA",async()=>{const data=await evalJS(device,`(()=>{const v=${visibility};return{cta:v(document.getElementById("session-open-results-btn")),panel:v(document.querySelector("#session-finished-preview"))||v(document.querySelector("#session-settlement-panel")),transfers:[...document.querySelectorAll("#session-finished-preview .settlement-transfer-row,#settlement-wrap .settlement-transfer-row")].filter(v).length}})()`);assert.equal(data.cta,false);assert.equal(data.panel,true);assert.ok(data.transfers>=1);await noDuplicateId(device);});
   await navigate(device,"/session/"+ids.finished+"/results",`(async()=>{const s=${stateExpr};return ["results","session"].includes(document.body.dataset.screen)&&s.session?.id===${JSON.stringify(ids.finished)}&&s.sessionDataSource==="server"&&!!document.querySelector('#settlement-wrap .settlement-transfer-row')})()`,"finished settlement results");
   await check("settlement is a suggested calculation, not actual paid transfer; values remain visible",async()=>{
     const data=await evalJS(device,`(()=>{const v=${visibility};const panel=document.querySelector('#session-settlement-panel');return {text:panel.innerText,transfers:[...panel.querySelectorAll('.settlement-transfer-row')].filter(v).map(e=>e.innerText),paymentButtons:[...panel.querySelectorAll('button')].filter(v).filter(e=>/оплатить|погасить|pay now|mark paid/i.test(e.innerText)).length}})()`);
@@ -198,11 +199,21 @@ try {
   });
   await navigate(device,"/players/stats",`(async()=>{const s=${stateExpr};return document.body.dataset.screen==="players-stats"&&s.playersStatsRows?.length===7&&s.playersStatsViewStatus==="fresh"})()`,"statistics with long name and large values");
   await metrics(device,768,1024,false);
+  await check("healthy statistics hides informational synchronization bars",async()=>{const shown=await evalJS(device,`(()=>{const v=${visibility};return ["#global-sync-bar","#players-stats-cache-status"].filter(s=>v(document.querySelector(s)))})()`);assert.deepEqual(shown,[]);});
   await check("768 statistics: each visible table cell/card contained, no inaccessible clipped columns",async()=>{
     const data=await evalJS(device,`(()=>{const v=${visibility},wrap=document.querySelector('#players-stats-wrap');const table=wrap.querySelector('table'),visibleTable=v(table);const bad=[];if(visibleTable){const tr=table.getBoundingClientRect();if(tr.left<0||tr.right>innerWidth+1)bad.push('table outside viewport');for(const e of table.querySelectorAll('td,th')){if(!v(e))continue;const r=e.getBoundingClientRect();if(r.left<-1||r.right>innerWidth+1||e.scrollWidth>e.clientWidth+1)bad.push(e.innerText.slice(0,80));const range=document.createRange();range.selectNodeContents(e);for(const q of range.getClientRects())if(q.left<r.left-1||q.right>r.right+1)bad.push('text: '+e.innerText.slice(0,80));}}else {const cards=[...wrap.querySelectorAll('[data-open-player]')].filter(v);if(cards.length!==7)bad.push('missing responsive player cards');for(const e of cards){const r=e.getBoundingClientRect();if(r.left<0||r.right>innerWidth+1||e.scrollWidth>e.clientWidth+1)bad.push(e.innerText.slice(0,80));}}return{table:visibleTable,bad,text:wrap.innerText}})()`);
     assert.equal(data.bad.length,0,JSON.stringify(data.bad.slice(0,12)));assert.ok(digits(data.text).includes("123456789"));await noOverflow(device);await noDuplicateId(device);
   });
+  await check("768 statistics expansion exposes all five detailed metrics and player navigation",async()=>{
+    const selector='.stats-overview-row[data-stats-toggle]';
+    const info=await evalJS(device,`(()=>{const row=document.querySelector(${JSON.stringify(selector)});if(!row)return null;row.click();const id=row.getAttribute('aria-controls');return{id,expanded:row.getAttribute('aria-expanded')}})()`);
+    assert.ok(info?.id&&info.expanded==='true',JSON.stringify(info));
+    const detail=await evalJS(device,`(()=>{const v=${visibility};const e=document.getElementById(${JSON.stringify(info.id)});const g=e?.querySelector('.stats-detail-grid');return {visible:v(e),items:[...(g?.children||[])].filter(v).length,profile:v(e?.querySelector('[data-stat-open-player]')),text:g?.innerText}})()`);
+    assert.equal(detail.visible,true);assert.ok(detail.items>=5,JSON.stringify(detail));assert.equal(detail.profile,true);await noOverflow(device);await noDuplicateId(device);
+  });
   await metrics(device,390,844);
+  await navigate(device,"/",`(async()=>{const s=${stateExpr};return document.body.dataset.screen==="lobby"&&s.authChecked&&s.lobbyViewStatus==="fresh"})()`,"healthy lobby");
+  await check("healthy lobby hides informational synchronization bars",async()=>{const shown=await evalJS(device,`(()=>{const v=${visibility};return ["#global-sync-bar","#lobby-cache-status"].filter(s=>v(document.querySelector(s)))})()`);assert.deepEqual(shown,[]);});
   await navigate(device,"/session/"+ids.empty,rows("empty"),"empty active fixture");
   await check("empty game: no phantom rows, add-player enabled, zero remainder genuine",async()=>{
     assert.equal(await evalJS(device,`(()=>{const v=${visibility};const e=document.querySelector('#session-add-player-btn');return v(e)&&!e.disabled&&document.querySelectorAll('#players-wrap .player-row').length===0})()`),true);
@@ -222,6 +233,7 @@ try {
     await evalJS(device,`document.getElementById('operations-panel').open=true`);
     await cdp("Network.emulateNetworkConditions",{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0},device);
     await until(device,"navigator.onLine===false","actually offline");
+    await until(device,`(()=>{const v=${visibility};return v(document.querySelector('#global-sync-bar'))||v(document.querySelector('#session-sync-status'))||v(document.querySelector('#session-sync-status-detail'))})()`,"actionable offline warning remains visible");
     const selector='#players-wrap .rebuy-action:not([hidden])';
     await tap(device,"#session-action-mode-rebuy");await tap(device,selector);
     await until(device,'!!document.querySelector("#modal-confirm-btn")',"offline buy-in preview");
