@@ -230,6 +230,21 @@ async function touch(t,xy){
   await touchStart(t,xy);await touchEnd(t);
 }
 const tap=async(t,selector) => touch(t,await point(t,selector));
+// A visual-only test perturbation: put an existing control under a physical
+// hit point and verify that the browser really hit it; restore before the next
+// deliberate action. Never changes the application's session or queue state.
+async function relocateControl(t,selector,xy){
+  const previous=await evalJS(t,`(()=>{
+    const e=document.querySelector(${JSON.stringify(selector)}),xy=${JSON.stringify(xy)};
+    if(!e)throw Error("missing fixture control");
+    const previous=e.getAttribute("style");
+    e.style.cssText="position:fixed;left:"+(xy[0]-22)+"px;top:"+(xy[1]-22)+"px;width:44px;height:44px;min-width:44px;min-height:44px;margin:0;transform:none;transition:none;z-index:9999";
+    const hit=document.elementFromPoint(xy[0],xy[1]);
+    if(!e.contains(hit)){if(previous===null)e.removeAttribute("style");else e.setAttribute("style",previous);throw Error("fixture failed to relocate "+${JSON.stringify(selector)});}
+    return previous;
+  })()`);
+  return ()=>evalJS(t,`(()=>{const e=document.querySelector(${JSON.stringify(selector)});const value=${JSON.stringify(previous)};if(value===null)e.removeAttribute("style");else e.setAttribute("style",value);})()`);
+}
 
 const selector=(name,p)=>`[${name}="${p.player_id}"]`;
 const quick=p=>selector("data-session-quick-buy-player",p);
@@ -400,6 +415,15 @@ async function checkChangingConnection(t,total){
     assert.equal(holdNextBuyAck,null,"synthetic server held the first acknowledgement");
     assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"clean-to-pending changes row positions");
     await setOffline(t,true);await waitVisible(t,warningTrigger,"offline warning slot remains visible");
+    // While an unrelated physical press is in progress, move the actual
+    // offline warning trigger underneath the point. It must not be activated
+    // by a synthesized click intended for another element.
+    const neutralPoint=await point(t,'.session-active-roster-heading');await touchStart(t,neutralPoint);
+    let restoreWarning;
+    try{restoreWarning=await relocateControl(t,warningTrigger,neutralPoint);}
+    finally{await touchEnd(t);if(restoreWarning)await restoreWarning();}
+    assert.equal(await visible(t,warningDialog),false,"retargeted in-progress touch opened warning details");
+    assert.equal((await journal(t)).find(row=>row.sessionId===id)?.commands.length,1);
     const offline=await rowGeometry(t);
     assert.deepEqual(offline.rows,initial.rows,"pending-to-offline shifts players: "+JSON.stringify([initial,offline]));
     await openConnectionStatus(t);
@@ -742,7 +766,17 @@ try {
       if(b)trace.push({player:b.dataset.sessionQuickBuyPlayer,x:e.clientX,y:e.clientY,time:performance.now()});},true);
   })()`);
   const second=await point(device,quick(a));
+  // Even a non-financial disclosure must not open when the second physical
+  // tap at a just-accepted quick action's coordinates is visually retargeted.
+  const disclosure="#session-table-info > summary";
+  assert.equal(await evalJS(device,'document.querySelector("#session-table-info").open'),false);
+  await evalJS(device,`(()=>{window.__spatialDisclosureTrace=[];document.addEventListener("pointerdown",e=>{if(e.target.closest?.(${JSON.stringify(disclosure)}))window.__spatialDisclosureTrace.push({x:e.clientX,y:e.clientY,time:performance.now()})},true);})()`);
   await touch(device,second);
+  const restoreDisclosure=await relocateControl(device,disclosure,second);
+  try{await touch(device,second);}finally{await restoreDisclosure();}
+  assert.equal(await evalJS(device,'document.querySelector("#session-table-info").open'),false,"second tap retargeted to table parameters and unexpectedly expanded layout");
+  const disclosureTrace=await evalJS(device,'[window.__spatialTapTrace[0],window.__spatialDisclosureTrace[0]]');
+  assert.ok(disclosureTrace[1]&&Math.hypot(disclosureTrace[1].x-disclosureTrace[0].x,disclosureTrace[1].y-disclosureTrace[0].y)<=8&&disclosureTrace[1].time-disclosureTrace[0].time<=400,"real retargeted disclosure touch must be at the original point in the guard window");
   const oldPanelStyles=await evalJS(device,`(()=>{
     const panel=document.querySelector(".session-players-panel");
     const styles=[panel.style.transform,panel.style.transition];
