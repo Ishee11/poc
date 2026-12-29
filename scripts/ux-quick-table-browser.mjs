@@ -121,7 +121,7 @@ const server=createServer(async(req,res)=>{
   if(path==="/sessions/events"){
     res.writeHead(200,{"content-type":"text/event-stream","cache-control":"no-store"});
     res.write('event: table\ndata: {"kind":"ready"}\n\n');streams.add(res);
-    req.on("close",()=>streams.delete(res));return;
+    res.on("close",()=>streams.delete(res));return;
   }
   if(path==="/push/config") return json({enabled:false});
   if(path==="/sessions/ledger"){
@@ -369,7 +369,7 @@ async function closeConnectionStatus(t){
   await pressKey(t,"Escape");await until(t,`!${testVisible(warningDialog)}`,"connection detail closed");
   await delay(350);
 }
-const pulseTableConnection=()=>{assert.ok(streams.size>0,"fixture must establish the real table EventSource");for(const stream of streams)stream.write('event: heartbeat\ndata: {}\n\n');};
+const pulseTableConnection=()=>{const live=[...streams].filter(stream=>!stream.destroyed&&!stream.writableEnded);assert.ok(live.length>0,"fixture must establish the real table EventSource");for(const stream of live)stream.write('event: heartbeat\ndata: {}\n\n');};
 async function checkChangingConnection(t,total){
   // Simulate ordinary clean→pending→offline→reconciled on the same live
   // table. The user must never find that a different player moved underneath
