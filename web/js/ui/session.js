@@ -60,12 +60,15 @@ import {
   commitProjectedSessionCommand,
   LocalProjectionError,
   prepareAddPlayerSnapshot,
+  projectSessionCommand,
   projectReverseSessionCommand,
   reconcileSessionOperationAcknowledgement,
   REVERSE_TARGET_KINDS,
   SESSION_REPLAY_REQUEST_EVENT,
 } from "../session-projection.js";
 import { state } from "../state.js";
+import {readBuyInNominal,saveBuyInNominal,readLastSessionIntent,saveLastSessionIntent,noteSessionIntentAck,
+  resolveSessionIntentOperation,noteSessionIntentUndone,quickBuyGuard,quickBuyKey,QUICK_BUY_FEEDBACK_MS} from "../session-workflow.js";
 import { deriveSyncUIStatus, SYNC_UI_STATUSES } from "../sync-status.js";
 import { shouldUseLocalFirstSessionWrites } from "../rollout.js";
 import {
@@ -87,10 +90,10 @@ import {
   playerId,
   playerName,
 } from "../utils.js";
-import { renderPlayers } from "./player.js";
+import { renderPlayers,loadPlayerDetail } from "./player.js";
 
 const commitLocalSessionCommand = createSingleFlightCommitter(
-  async ({ kind, sessionId, playerId, chips, requestId, playerName, newPlayer }) => {
+  async ({ kind, sessionId, playerId, chips, requestId, playerName, newPlayer, requireInGame = false }) => {
     const serialized = kind === "buy_in"
       ? serializeBuyInCommand({ sessionId, playerId, chips, requestId })
       : serializeCashOutCommand({ sessionId, playerId, chips, requestId });
@@ -113,6 +116,8 @@ const commitLocalSessionCommand = createSingleFlightCommitter(
         throw new Error("Current session snapshot is unavailable");
       }
 
+      if(requireInGame&&!currentSnapshot.players.some(p=>playerId===String(p.player_id||p.id)&&p.in_game))
+        throw new LocalProjectionError("player_not_in_game","Player is no longer in the game");
       const createCommand = newPlayer
         ? lifecycleCommand("create_player", sessionId, sequence, { client_id: playerId, name: playerName }, createPlayerRequestId, createdAt)
         : null;
@@ -138,6 +143,7 @@ const commitLocalSessionCommand = createSingleFlightCommitter(
           ? client.writeLocalSessionBatch(snapshot, [createCommand, command], currentSnapshot.local_revision)
           : client.writeProjectedSnapshotWithCommand(snapshot, command, undefined, currentSnapshot.local_revision),
         onCommitted: (nextSnapshot) => {
+          if(scope===accountScope())saveLastSessionIntent(scope,sessionId,{kind,playerId,amount:chips,requestIds:[serialized.requestId]});
           if (createCommand) rememberLocalPlayer({player_id:playerId,name:playerName,localCreationSessionId:sessionId},scope);
           if (state.activeSessionId !== sessionId || scope !== accountScope()) return;
           rememberLocalGame(nextSnapshot, scope);
@@ -158,6 +164,47 @@ const commitLocalSessionCommand = createSingleFlightCommitter(
     }, stillCurrent);
   },
 );
+
+const commitDoubleLocalBuyIn = createSingleFlightCommitter(async ({sessionId,playerId,amount,requestIds})=>{
+  const scope=accountScope(),route=window.location.pathname,client=scopedClient(scope);
+  const createdAt=new Date().toISOString();
+  const commands=requestIds.map(requestId=>serializeBuyInCommand({sessionId,playerId,chips:amount,requestId}));
+  const stillCurrent=()=>scope===accountScope()&&state.activeSessionId===sessionId&&window.location.pathname===route&&
+    currentScopeUsable()&&state.localRuntimeStatus==="available"&&!state.storageSuspended&&!state.localStorageLossDetected&&canMutateCurrentSession();
+  return rebaseSessionCommandOnce(async()=>{
+    if(!stillCurrent())throw new Error("Current session is unavailable");
+    const current=await client.readSessionSnapshot(sessionId);
+    const sequence=await client.nextSessionCommandSequence(sessionId);
+    if(!current||current.session?.canMutate===false||!stillCurrent()||
+      !current.players.some(p=>String(p.player_id||p.id)===playerId&&p.in_game))
+      throw new LocalProjectionError("player_not_in_game","Player is no longer in the game");
+    let next=current;
+    const outbox=[];
+    for(const [index,serialized] of commands.entries()){
+      const {projectionCommand,outboxCommand}=createPendingCommand({
+        kind:"buy_in",sessionId,playerId,chips:amount,requestId:serialized.requestId,
+        sequence:sequence+index,createdAt,provisionalOperationId:`local-${serialized.requestId}`,payload:serialized.payload,
+      });
+      next=projectSessionCommand(next,projectionCommand);
+      outbox.push(outboxCommand);
+    }
+    await client.writeLocalSessionBatch(next,outbox,current.local_revision);
+    // Both operations are durable. Rendering failure cannot turn this into
+    // an apparent failed write or cause a second package.
+    try{
+      if(scope===accountScope()){
+        saveLastSessionIntent(scope,sessionId,{kind:"buy_in",playerId,amount,requestIds});
+        if(state.activeSessionId===sessionId){
+          rememberLocalGame(next,scope);
+          applySessionSnapshot(state,next,"cache",{refreshStatus:state.sessionRefreshStatus});
+          renderSessionSlice();void updateLocalPendingCounts();
+        }
+      }
+    }catch(error){console.warn("Durable package awaiting render",error);}
+    finally{window.dispatchEvent(new CustomEvent(SESSION_REPLAY_REQUEST_EVENT,{detail:{sessionId,requestId:requestIds[0]}}));}
+    return next;
+  },stillCurrent);
+});
 
 const commitConfirmedReverse = createSingleFlightCommitter(
   async ({ sessionId, targetOperationId }) => {
@@ -523,6 +570,8 @@ export async function reconcileReplayedSessionCommand(command, response, client 
     acknowledgement: response.body,
   });
   if (!reconciled) return false;
+  if(scope===accountScope()&&["buy_in","cash_out"].includes(command.kind))
+    noteSessionIntentAck(scope,sessionId,command.request_id,response.body?.operation_id);
   rememberLocalGame(reconciledSnapshot, scope);
   if(command.kind==="create_player") rememberLocalPlayer({player_id:command.payload.client_id,name:command.payload.name,localCreationSessionId:null},scope);
 
@@ -614,6 +663,18 @@ function renderSessionHeaderTitle() {
 
 const desktopSessionLayout=window.matchMedia("(min-width: 1080px)");
 let disclosureLayoutKey="", disclosureWide=false;
+let tableInfoKey="",tableInfoMutable=null;
+function renderTableWorkflowControls(mutable) {
+  const button=document.getElementById("session-buy-in-default-btn");
+  const nominal=readBuyInNominal(accountScope(),state.activeSessionId);
+  if(button){button.hidden=!mutable;button.textContent=nominal?t("session.buyInDefault",{amount:formatNumber(nominal)}):t("session.setBuyInDefault");}
+  const details=document.getElementById("session-table-info");
+  const key=JSON.stringify([accountScope(),state.activeSessionId]);
+  if(details&&(key!==tableInfoKey||mutable!==tableInfoMutable)){
+    details.open=!mutable;tableInfoKey=key;tableInfoMutable=mutable;
+  }
+}
+
 function syncActiveSessionDisclosure(){
   const screen=document.getElementById("screen-session"), panel=document.getElementById("operations-panel");
   if(screen?.dataset.sessionActive!=="true"||!panel)return;
@@ -714,7 +775,7 @@ export function renderSession() {
     card.setAttribute("role", state.adminMode ? "button" : "presentation");
     card.setAttribute("title", state.adminMode ? t("admin.editSessionConfig") : "");
   });
-  if (finishButton) finishButton.disabled = !isActive || !canMutate || onTable !== 0;
+  if (finishButton) finishButton.disabled = !isActive || !canMutate;
   if (finishActions) finishActions.hidden = !isActive || !canMutate;
   if (finishHint) {
     finishHint.hidden = !isActive || onTable === 0;
@@ -722,7 +783,8 @@ export function renderSession() {
   }
   if (playerActions) playerActions.hidden = !isActive || !canMutate;
   if (playerActionsHint) playerActionsHint.hidden = !isActive || !canMutate;
-  if (playerActionSwitch) playerActionSwitch.hidden = !isActive || !canMutate;
+  if (playerActionSwitch) playerActionSwitch.hidden = true;
+  renderTableWorkflowControls(isActive&&canMutate);
 	for (const id of ["session-read-only-hint", "results-read-only-hint"]) {
 		const hint = document.getElementById(id);
 		if (hint) { hint.hidden=canMutate; hint.textContent=t(tableFrozen()?"session.waitingForSync":"session.readOnly"); }
@@ -836,22 +898,62 @@ async function loadOlderHistory(){
   }catch{if(isCurrent())historyError="session.historyUnavailable";}
   finally{if(historyToken===key){historyBusy=false;renderOperations();}}
 }
-function lastReversibleOperation(){
-  if(!canMutateCurrentSession()||state.session?.status!=="active")return null;
-  const last=state.operations[0];
-  if(!last||!["buy_in","cash_out"].includes(last.type)||state.operations.some(op=>op.type==="reversal"&&op.reference_id===last.id))return null;
-  return last;
+function currentLastIntent() {
+  const scope=accountScope(),sessionId=state.activeSessionId;
+  const intent=readLastSessionIntent(scope,sessionId);
+  const operation=resolveSessionIntentOperation(intent,state.operations);
+  if(operation&&operation.sync_status!=="pending"&&intent?.entries[0]?.operationId!==operation.id)
+    noteSessionIntentAck(scope,sessionId,intent.entries[0].requestId,operation.id);
+  return {intent,operation};
 }
+let pendingUndoKey="",pendingUndoSafe=false;
+function pendingUndoEligibility(operation){
+  const scope=accountScope(),sessionId=state.activeSessionId;
+  if(!operation||operation.sync_status!=="pending")return !!operation;
+  const key=JSON.stringify([scope,sessionId,operation.id,state.sessionLocalRevision,state.sessionReplayStatus,state.sessionPendingCount,state.sessionBlockedCount]);
+  if(key!==pendingUndoKey){
+    pendingUndoKey=key;pendingUndoSafe=false;
+    if(currentScopeUsable()&&state.localRuntimeStatus==="available"){
+      void scopedClient(scope).readReverseTargetContext(sessionId).then(context=>{
+        if(pendingUndoKey!==key||scope!==accountScope()||sessionId!==state.activeSessionId)return;
+        pendingUndoSafe=classifyReverseTarget(context.snapshot,context.commands,operation.id).kind===REVERSE_TARGET_KINDS.PENDING_UNSENT;
+        renderLastSessionIntent();
+      }).catch(()=>{});
+    }
+  }
+  return pendingUndoSafe;
+}
+function renderLastSessionIntent(){
+  const block=document.getElementById("session-last-record"),text=document.getElementById("session-last-record-text"),
+    undo=document.getElementById("session-undo-last-btn");
+  const mutable=state.session?.status==="active"&&canMutateCurrentSession();
+  const {intent,operation}=currentLastIntent();
+  const canUndo=mutable&&pendingUndoEligibility(operation);
+  if(block){
+    block.hidden=!mutable;
+    block.dataset.intentRequestId=intent?.entries[0]?.requestId||"";
+    block.dataset.intentCount=String(intent?.entries.length||0);
+  }
+  if(text){
+    if(!intent)text.textContent=t("session.noLastRecord");
+    else if(intent.entries.length===2)text.textContent=t("session.lastRecordPackage",{name:findPlayerName(intent.playerId),count:2,amount:formatNumber(intent.amount)});
+    else text.textContent=`${operationLabel(intent.kind)} · ${findPlayerName(intent.playerId)} · ${formatNumber(intent.amount)}`+
+      (intent.undone?` · ${t("session.lastRecordUndone")}`:!operation?` · ${t("session.lastRecordUnavailable")}`:"");
+  }
+  if(undo){
+    undo.hidden=!canUndo;
+    undo.disabled=!canUndo;
+    undo.dataset.requestId=intent?.entries.length===1?intent.entries[0].requestId:"";
+    undo.title=operation?`${operationLabel(operation.type)} · ${findPlayerName(operation.player_id)} · ${formatNumber(operation.chips)}`:"";
+  }
+}
+
 export function renderOperations(){
   const wrap=document.getElementById("operations-wrap"),count=document.getElementById("session-operations-count");if(!wrap||!count)return;
   const token=historyKey();if(historyToken!==token){resetHistoryView();historyToken=token;}
   if(historyPage&&!historyEligible()){historyPage=null;historyError="session.historyUnavailable";}
   const recent=state.operations,display=historyPage?.operations||recent,ids=new Set(recent.map(op=>op.id));
-  const undo=document.getElementById("session-undo-last-btn"),last=lastReversibleOperation();
-  if(undo){undo.hidden=state.session?.status!=="active"||!canMutateCurrentSession();undo.disabled=!last;undo.title=last?`${operationLabel(last.type)} · ${findPlayerName(last.player_id)} · ${formatNumber(last.chips)}`:"";
-    const more=document.getElementById("session-actions-more");
-    if(more){more.hidden=undo.hidden;if(more.hidden)more.open=false;}
-  }
+  renderLastSessionIntent();
   const finished=state.session?.status==="finished",pendingFinish=Boolean(state.session?.localFinishPending);
   count.textContent=historyPage?`${historyPage.total}`:recent.length>=recentLedgerOperations?`${recent.length}+`:String(recent.length);
   const reversedTargets=new Set(display.filter(o=>o.type==="reversal"&&o.reference_id).map(o=>o.reference_id));
@@ -877,20 +979,8 @@ export function renderActionPlayerOptions() {
 }
 
 function renderSessionActionMode() {
-  const noChips = Number(state.session.totalChips) <= 0;
-  const cashOutBtn = document.getElementById("session-action-mode-cash-out");
-  if (cashOutBtn) cashOutBtn.hidden = noChips;
-
-  if (noChips && state.sessionPlayerActionMode === "cash-out") {
-    state.sessionPlayerActionMode = "rebuy";
-  }
-
-  const mode = state.sessionPlayerActionMode || "rebuy";
-  document.querySelectorAll("[data-session-action-mode]").forEach((button) => {
-    const isActive = button.getAttribute("data-session-action-mode") === mode;
-    button.classList.toggle("active", isActive);
-    button.setAttribute("aria-pressed", isActive ? "true" : "false");
-  });
+  const mode=document.querySelector(".session-action-switch");
+  if(mode)mode.hidden=true;
 }
 
 export function renderExpenseForm() {
@@ -1513,14 +1603,28 @@ function renderPlayerSelect(selectId, players) {
   }
 }
 
+let sheetPointerBlockUntil=0;
 export function initSessionActions() {
   desktopSessionLayout.addEventListener("change",syncActiveSessionDisclosure);
+  document.addEventListener("click",event=>{
+    if(!event.isTrusted||event.detail===0||performance.now()>=sheetPointerBlockUntil)return;
+    const button=event.target.closest?.("button");
+    if(button&&(button.id==="modal-confirm-btn"||isSessionMutationControl(button))){
+      event.preventDefault();event.stopImmediatePropagation();
+    }
+  },true);
   const more=document.getElementById("session-actions-more");
   document.addEventListener("click",event=>{if(more?.open&&!more.contains(event.target))more.open=false;});
   document.addEventListener("keydown",event=>{
     if(event.key==="Escape"&&more?.open){more.open=false;more.querySelector("summary")?.focus({preventScroll:true});}
   });
   window.addEventListener("poker-screen-change",()=>{if(more)more.open=false;});
+  window.addEventListener("storage",event=>{
+    if(event.key?.startsWith("poker-workflow-v1:")&&document.body.dataset.screen==="session"&&state.session){
+      renderTableWorkflowControls(state.session.status==="active"&&canMutateCurrentSession());
+      renderPlayers();renderLastSessionIntent();
+    }
+  });
   for(const archiveId of ["historical-transfers", "session-historical-transfers"]) {
     const archive = document.getElementById(archiveId);
     const archiveText = document.getElementById(`${archiveId}-content`);
@@ -1583,21 +1687,23 @@ export function initSessionActions() {
 			return;
 		}
 
-    const rebuyPlayerId = button.getAttribute("data-session-rebuy-player");
-    if (rebuyPlayerId) {
-      await withDialogButton(button, () => confirmPlayerRebuy(rebuyPlayerId));
+    const quickPlayerId=button.dataset.sessionQuickBuyPlayer;
+    if(quickPlayerId){
+      const target=gameplayTarget(quickPlayerId),player=target.player();
+      if(!target.inContext()||!player)return;
+      const amount=readBuyInNominal(target.scope,target.sessionId);
+      if(!player.in_game){
+        await withDialogButton(button,()=>confirmPlayerRebuy(quickPlayerId,{initialChips:amount,allowRejoin:true}));
+      }else if(!amount){
+        await withDialogButton(button,configureBuyInNominal);
+      }else if(Number(button.dataset.buyAmount)===amount){
+        await quickBuy(quickPlayerId,amount);
+      }else renderPlayers();
       return;
     }
-    const cashOutPlayerId = button.getAttribute("data-session-cash-out-player");
-    if (cashOutPlayerId) {
-      await withDialogButton(button, () => confirmPlayerCashOut(cashOutPlayerId));
-      return;
-    }
-    const sessionActionMode = button.getAttribute("data-session-action-mode");
-    if (sessionActionMode) {
-      state.sessionPlayerActionMode = sessionActionMode;
-      renderSessionActionMode();
-      renderPlayers();
+    const sheetPlayerId=button.dataset.sessionOpenPlayer;
+    if(sheetPlayerId){
+      await withDialogButton(button,()=>openPlayerActionSheet(sheetPlayerId));
       return;
     }
     const expensePayerMode = button.getAttribute("data-expense-payer-mode");
@@ -1620,12 +1726,14 @@ export function initSessionActions() {
     }
 
     switch (button.id) {
+      case "session-buy-in-default-btn":
+        await withDialogButton(button,configureBuyInNominal);
+        break;
       case "session-undo-last-btn": {
-        const operation=lastReversibleOperation();
-        if(operation){
-          if(more){more.open=false;more.querySelector("summary")?.focus({preventScroll:true});}
+        const {intent,operation}=currentLastIntent();
+        if(pendingUndoEligibility(operation)&&intent?.entries[0].requestId===button.dataset.requestId){
           await withBusyButton(button,()=>confirmReverse(operation.id));
-        }
+        }else renderLastSessionIntent();
         break;
       }
       case "session-add-player-btn":
@@ -1731,14 +1839,15 @@ function canMutateCurrentSession() {
 
 function isSessionMutationControl(button) {
 	if (
-		button.hasAttribute("data-session-rebuy-player") ||
-		button.hasAttribute("data-session-cash-out-player") ||
+		button.hasAttribute("data-session-quick-buy-player") ||
+        button.hasAttribute("data-session-open-player") ||
 		button.hasAttribute("data-reverse-operation") ||
 		button.hasAttribute("data-delete-expense") ||
 		button.hasAttribute("data-delete-settlement-transfer")
 	) return true;
 	return new Set([
 		"session-add-player-btn",
+        "session-buy-in-default-btn",
         "session-undo-last-btn",
 		"finish-session-btn",
 		"open-expense-form-btn",
@@ -1883,15 +1992,120 @@ function chipPresets(...values) {
 }
 function chipLabel(value){const n=Number(value);return Number.isSafeInteger(n)&&n>0?formatNumber(n):"—";}
 
-async function confirmPlayerRebuy(playerId) {
+function localGameplayAvailable(){
+  return shouldUseLocalFirstSessionWrites({
+    enabled:state.localFirstSessionWritesEnabled&&canQueueOffline()&&!state.session?.onlineOnly&&currentScopeUsable(),
+    runtimeStatus:state.localRuntimeStatus,
+  });
+}
+function gameplayTarget(playerId){
+  const scope=accountScope(),sessionId=state.activeSessionId,route=window.location.pathname;
+  const inContext=()=>scope===accountScope()&&sessionId===state.activeSessionId&&route===window.location.pathname&&
+    state.session?.status==="active"&&canMutateCurrentSession();
+  const player=()=>state.players.find(p=>String(p.player_id||p.id)===playerId);
+  return {scope,sessionId,inContext,player};
+}
+async function configureBuyInNominal(){
+  const scope=accountScope(),sessionId=state.activeSessionId,route=window.location.pathname;
+  const values=await openModal({
+    title:t("session.setBuyInDefault"),description:t("session.buyInDefaultHint"),
+    fields:[{name:"chips",label:t("session.chips"),type:"number",min:"1",max:String(Number.MAX_SAFE_INTEGER),required:true,
+      value:String(readBuyInNominal(scope,sessionId)??"")}],
+    initialFocus:"chips",confirmText:t("session.buyInDefaultSave"),
+  });
+  const amount=Number(values?.chips);
+  if(!values||scope!==accountScope()||sessionId!==state.activeSessionId||route!==window.location.pathname||
+    state.session?.status!=="active"||!canMutateCurrentSession()||!Number.isSafeInteger(amount)||amount<=0)return;
+  if(saveBuyInNominal(scope,sessionId,amount)){
+    renderTableWorkflowControls(true);renderPlayers();
+    showNotice(t("session.buyInDefaultChanged"),"success");
+  }
+}
+async function quickBuy(playerId,amount,count=1){
+  const target=gameplayTarget(playerId);
+  if(!target.inContext()||!target.player()||readBuyInNominal(target.scope,target.sessionId)!==amount)return;
+  if(!target.player().in_game){
+    if(count===1)await confirmPlayerRebuy(playerId,{initialChips:amount,allowRejoin:true});
+    return;
+  }
+  if(!localGameplayAvailable()){
+    if(count===1)await confirmPlayerRebuy(playerId,{initialChips:amount});
+    return;
+  }
+  if(!Number.isSafeInteger(amount)||amount<=0||![1,2].includes(count)||!Number.isSafeInteger(amount*count))return;
+  const key=quickBuyKey(target.scope,target.sessionId,playerId,amount);
+  const release=quickBuyGuard.acquire(key); if(!release)return;
+  renderPlayers();
+  let accepted=false;
+  try {
+    const requestId=createRequestId();
+    if(count===2){
+      await commitDoubleLocalBuyIn(requestId,{sessionId:target.sessionId,playerId,amount,requestIds:[requestId,createRequestId()]});
+    }else{
+      await commitLocalSessionCommand(requestId,{kind:"buy_in",sessionId:target.sessionId,playerId,chips:amount,requestId,requireInGame:true});
+    }
+    accepted=true;
+    if(target.inContext()){
+      const record=readLastSessionIntent(target.scope,target.sessionId);
+      const banner=document.getElementById("session-last-record");
+      if(!record||record.entries.length!==count||record.entries[0].requestId!==requestId||
+        !banner||banner.hidden||!banner.getClientRects().length||
+        banner.dataset.intentRequestId!==requestId||Number(banner.dataset.intentCount)!==count)
+        showNotice(t("session.quickBuySaved"),"success");
+    }
+  }catch(error){
+    console.error("Quick buy-in commit failed:",error);
+    if(target.inContext())showNotice(t("session.quickBuyFailed"),"error");
+  }finally{
+    release(accepted);
+    renderPlayers();renderLastSessionIntent();
+    if(accepted)setTimeout(()=>{if(target.inContext())renderPlayers();},QUICK_BUY_FEEDBACK_MS+20);
+  }
+}
+async function openPlayerActionSheet(playerId){
+  const target=gameplayTarget(playerId),player=target.player();
+  if(!target.inContext()||!player)return;
+  const active=!!player.in_game,amount=readBuyInNominal(target.scope,target.sessionId);
+  const canDouble=active&&amount&&Number.isSafeInteger(amount*2)&&localGameplayAvailable();
+  const choices=[];
+  if(amount){
+    choices.push({value:"standard",label:active?t("session.standardBuy",{amount:formatNumber(amount)}):`${t("session.rejoinPlayer")} · ${formatNumber(amount)}`,className:"rebuy-action"});
+    if(active)choices.push({value:"double",label:t("session.doubleBuy",{amount:formatNumber(amount*2)}),
+      detail:canDouble?`2 × ${formatNumber(amount)}`:t("session.quickBuyDoubleUnavailable"),disabled:!canDouble});
+  }else choices.push({value:"nominal",label:t("session.setBuyInDefault")});
+  choices.push({value:"other",label:t("session.otherBuy")});
+  if(active&&Number(state.session.totalChips)>0)choices.push({value:"cashout",label:t("session.cashOut"),className:"cash-out-action"});
+  choices.push({value:"details",label:t("session.playerDetails")});
+  const result=await openModal({title:t("session.playerActionsTitle",{name:findPlayerName(playerId)}),
+    modalClass:"session-player-sheet",choices,showConfirm:false});
+  if(!result||!target.inContext()||!target.player())return;
+  sheetPointerBlockUntil=performance.now()+280;
+  switch(result.action){
+    case "nominal": await configureBuyInNominal();break;
+    case "standard":
+      if(active&&!target.player().in_game)return; // don't silently rejoin
+      if(amount===readBuyInNominal(target.scope,target.sessionId))await quickBuy(playerId,amount);
+      break;
+    case "double":
+      if(canDouble&&target.player().in_game&&amount===readBuyInNominal(target.scope,target.sessionId))
+        await quickBuy(playerId,amount,2);
+      break;
+    case "other":
+      if(active&&!target.player().in_game)return;
+      await confirmPlayerRebuy(playerId,{allowRejoin:!active});break;
+    case "cashout": if(target.player().in_game)await confirmPlayerCashOut(playerId);break;
+    case "details": await loadPlayerDetail(playerId);break;
+  }
+}
+async function confirmPlayerRebuy(playerId,{initialChips=null,allowRejoin=false}={}) {
   const player = state.players.find((item) => (item.player_id || item.id) === playerId);
-  if (!playerId || !player) {
+  if (!playerId || !player || (!allowRejoin&&!player.in_game)) {
     showNotice(t("notice.selectPlayerAndChips"), "error");
     return;
   }
 
   const playerName = findPlayerName(playerId);
-  const chips = lastBuyInChipsForRebuy(playerId);
+  const chips = initialChips;
   const sessionId = state.activeSessionId;
   const useLocalFirst = shouldUseLocalFirstSessionWrites({
     enabled: state.localFirstSessionWritesEnabled && canQueueOffline() && !state.session?.onlineOnly && currentScopeUsable(),
@@ -1905,7 +2119,7 @@ async function confirmPlayerRebuy(playerId) {
   let confirmedOperationId = "";
   let usedLocalFirst = useLocalFirst;
   const values = await openModal({
-    title: t("modal.confirmBuyInTitle"),
+    title: allowRejoin?t("session.rejoinPlayer"):t("modal.confirmBuyInTitle"),
     descriptionFromValues: v=>t("modal.confirmBuyInDescription",{chips:chipLabel(v.chips),name:playerName}),
     confirmTextFromValues: v=>t("modal.buyInCTA",{chips:chipLabel(v.chips),name:playerName}),
     confirmText: t("session.buyIn"), initialFocus:"chips",
@@ -1916,14 +2130,15 @@ async function confirmPlayerRebuy(playerId) {
         label: t("session.chips"),
         type: "number",
         min: "1",
-        step: 1000,
-        presets:chipPresets(chips,1000,5000),
+        max: String(Number.MAX_SAFE_INTEGER),
+        required: true,
+        presets:chipPresets(readBuyInNominal(accountScope(),sessionId)),
         value: chips > 0 ? String(chips) : "",
         placeholder: t("session.chips"),
       },
     ],
     onConfirm: async (confirmedValues) => {
-      if (!stillOnGame()) return false;
+      if (!stillOnGame() || (!allowRejoin&&!state.players.some(p=>String(p.player_id||p.id)===playerId&&p.in_game))) return false;
       const nextChips = Number(confirmedValues.chips);
       if (!Number.isSafeInteger(nextChips) || nextChips <= 0) {
         showNotice(t("notice.selectPlayerAndChips"), "error");
@@ -1933,7 +2148,7 @@ async function confirmPlayerRebuy(playerId) {
       const command = { sessionId, playerId, chips: nextChips, requestId: requestIDs.get(nextChips) };
       if (usedLocalFirst) {
         try {
-          await commitLocalSessionCommand(command.requestId, { kind: "buy_in", ...command });
+          await commitLocalSessionCommand(command.requestId, { kind: "buy_in", ...command,requireInGame:!allowRejoin });
           return true;
         } catch (error) {
           console.error("Local buy-in commit failed:", error);
@@ -1951,6 +2166,7 @@ async function confirmPlayerRebuy(playerId) {
         return false;
       }
       confirmedOperationId = result.body.operation_id;
+      if(audience===accountScope())saveLastSessionIntent(audience,sessionId,{kind:"buy_in",playerId,amount:nextChips,requestIds:[command.requestId],operationIds:[confirmedOperationId]});
       return true;
     },
   });
@@ -1966,7 +2182,8 @@ async function confirmPlayerCashOut(playerId) {
     showNotice(t("notice.noChipsToCashOut"), "error");
     return;
   }
-  const defaultChips = String(Math.min(1000, maxChips));
+  if(!state.players.some(p=>String(p.player_id||p.id)===playerId&&p.in_game))return;
+  const solePlayer=state.players.filter(p=>p.in_game).length===1;
 
   const sessionId = state.activeSessionId;
   const useLocalFirst = shouldUseLocalFirstSessionWrites({
@@ -1989,18 +2206,17 @@ async function confirmPlayerCashOut(playerId) {
         type: "number",
         min: "1",
         max: String(maxChips),
-        step: 1000,
-        presets:chipPresets(Number(defaultChips),Math.min(5000,maxChips),maxChips).map(preset =>
-          Number(preset.value) === maxChips
-            ? {...preset, label:t("modal.cashOutMaximum", {chips:formatNumber(maxChips)})}
-            : preset),
-        value: defaultChips,
+        required: true,
+        presets:solePlayer?[{value:String(maxChips),label:t("modal.cashOutMaximum",{chips:formatNumber(maxChips)})}]:[],
+        value: "",
         placeholder: t("session.chips"),
       },
     ],
     onConfirm: async (confirmedValues) => {
-      if (state.activeSessionId !== sessionId || audience !== sessionAudience() || route!==window.location.pathname || !canMutateCurrentSession()) return false;
+      if (state.activeSessionId !== sessionId || audience !== sessionAudience() || route!==window.location.pathname || !canMutateCurrentSession() ||
+        !state.players.some(p=>String(p.player_id||p.id)===playerId&&p.in_game)) return false;
       const chips = Number(confirmedValues.chips);
+      if(solePlayer&&chips===maxChips&&state.players.filter(p=>p.in_game).length!==1)return false;
       if (!playerId || !Number.isSafeInteger(chips) || chips <= 0) {
         showNotice(t("notice.selectPlayerAndChips"), "error");
         return false;
@@ -2018,6 +2234,9 @@ async function confirmPlayerCashOut(playerId) {
           showNotice(describeError(res, t("error.failedCashOut")), "error");
           return false;
         }
+        if(audience===accountScope()&&res.body?.operation_id&&res.body.request_id===requestId&&
+          res.body.session_id===sessionId&&res.body.player_id===playerId&&res.body.type==="cash_out"&&res.body.chips===chips)
+          saveLastSessionIntent(audience,sessionId,{kind:"cash_out",playerId,amount:chips,requestIds:[requestId],operationIds:[res.body.operation_id]});
         await refreshSessionData({ ledger: true, confirmedOperationID: res.body?.operation_id });
         return true;
       }
@@ -2116,8 +2335,8 @@ async function confirmAddPlayer() {
         type: "number",
         min: "1",
         step: 1000,
-        presets:chipPresets(1000,5000,lastBuyInChipsForRebuy("")),
-        value: "1000",
+        presets:chipPresets(readBuyInNominal(audience,sessionId)),
+        value: String(readBuyInNominal(audience,sessionId)??""),
         placeholder: t("session.chips"),
       },
     ],
@@ -2219,24 +2438,26 @@ async function confirmAddPlayer() {
 async function confirmFinishSession() {
   const scope = accountScope();
   const sessionId = state.activeSessionId;
-  if (state.session?.status !== "active") return;
+  const route=window.location.pathname;
+  if (state.session?.status !== "active" || !canMutateCurrentSession()) return;
+  const summary=t("session.finishReviewSummary",{
+    buyIn:formatNumber(state.session.totalBuyIn),cashOut:formatNumber(state.session.totalCashOut),chips:formatNumber(state.session.totalChips),
+  });
+  const description=t("session.finishReviewDescription")+"\n"+summary;
   if (state.session.totalChips !== 0) {
-    showNotice(
-      t("notice.cannotFinish", {
-        chips: formatNumber(state.session.totalChips),
-      }),
-      "error",
-    );
+    await openModal({title:t("session.finishReviewTitle"),modalClass:"session-finish-review",showConfirm:false,
+      description:description+"\n"+t("session.finishReviewBlocked",{chips:formatNumber(state.session.totalChips)})});
     return;
   }
 
   const local = state.localFirstSessionWritesEnabled && canQueueOffline() && !state.session?.onlineOnly && currentScopeUsable() && state.localRuntimeStatus === "available";
   const requestId = createRequestId();
   const values = await openModal({
-    title: t("modal.finishTitle"), description: t("modal.finishDescription"),
-    confirmText: t("session.finish"), confirmClass: "results-close-bill-btn",
+    title: t("session.finishReviewTitle"), description, modalClass:"session-finish-review",
+    confirmText:t("session.finishReviewConfirm"), confirmClass:"results-close-bill-btn",
     onConfirm: async () => {
-      if (scope !== accountScope() || state.activeSessionId !== sessionId || !canMutateCurrentSession()) return false;
+      if (scope !== accountScope() || state.activeSessionId !== sessionId || route!==window.location.pathname ||
+        !canMutateCurrentSession()||state.session?.status!=="active"||state.session.totalChips!==0) return false;
       if (local) {
         let next;
         try {
@@ -2356,6 +2577,13 @@ async function confirmReverse(operationId) {
     confirmClass: "secondary",
   });
   if (!values || !stillOnTable()) return;
+  const currentOperation=state.operations.find(op=>op.id===operation.id||
+    (operation.request_id&&op.request_id===operation.request_id))||
+    (operation.request_id&&readLastSessionIntent(scope,sessionId)?.entries.some(e=>e.requestId===operation.request_id)
+      ? currentLastIntent().operation:null);
+  if(!currentOperation||currentOperation.type!==operation.type||currentOperation.player_id!==operation.player_id||
+    Number(currentOperation.chips)!==Number(operation.chips)){showNotice(t("error.reverseUnavailable"),"error");return;}
+  operationId=currentOperation.id;
 
   if (!shouldUseLocalFirstSessionWrites({
     enabled: state.localFirstSessionWritesEnabled && canQueueOffline() && !state.session?.onlineOnly && currentScopeUsable(),
@@ -2368,7 +2596,9 @@ async function confirmReverse(operationId) {
       showNotice(describeError(res, t("error.failedReverse")), "error");
       return;
     }
+    noteSessionIntentUndone(scope,sessionId,operation);
     await refreshSessionData({ ledger: true, confirmedOperationID: res.body?.operation_id });
+    renderLastSessionIntent();
     showNotice(t("notice.operationReversed"), "success");
     return;
   }
@@ -2406,6 +2636,7 @@ async function confirmReverse(operationId) {
         showNotice(t("error.reverseUnavailable"), "error");
         return;
       }
+      noteSessionIntentUndone(scope,sessionId,operation);
       if (stillOnTable()) {
         applySessionSnapshot(state, nextSnapshot, "cache", {
           refreshStatus: state.sessionRefreshStatus,
@@ -2447,6 +2678,7 @@ async function confirmReverse(operationId) {
       sessionId,
       targetOperationId: operationId,
     });
+    noteSessionIntentUndone(scope,sessionId,operation);renderLastSessionIntent();
     showNotice(t("notice.operationReversed"), "success");
   } catch (error) {
     console.error("Local reverse commit failed:", error);

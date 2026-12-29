@@ -98,6 +98,7 @@ const REQUIRED_SHELL_ASSETS = Object.freeze([
   "/static/js/startup.js",
   "/static/js/app.js",
   "/static/js/game-time.js",
+  "/static/js/session-workflow.js",
   "/static/js/game-settlement.js",
   "/static/js/session-history-view.js",
   "/static/js/account-ownership-ui.js",

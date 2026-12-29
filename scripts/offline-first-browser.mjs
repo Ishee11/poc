@@ -130,7 +130,7 @@ try {
   await until(deniedUsed,'(async()=>{const s='+state+';return s.authChecked && s.localRuntimeStatus==="frozen"&&s.storageNeedsRecovery;})()', "previously initialized user with denied IDB freezes");
   const beforeDeniedWrites=unexpectedWrites;
   assert.equal(await evalJS(deniedUsed,'(async()=>{const identity=await import("/static/js/offline-identity.js");return identity.gameWritesSupported()||identity.canReplay()})()'),false);
-  await evalJS(deniedUsed,'document.getElementById("start-session-toggle")?.click();document.querySelector("[data-session-rebuy-player]")?.click();');
+  await evalJS(deniedUsed,'document.getElementById("start-session-toggle")?.click();document.querySelector("[data-session-quick-buy-player]")?.click();');
   await delay(400);
   assert.equal(unexpectedWrites,beforeDeniedWrites);
   console.log("PASS: previously initialized account with inaccessible DB freezes; no direct write");

@@ -134,10 +134,10 @@ try {
   console.log('Hard reload cached open ms', reloadMs);
   assert.ok(reloadMs < 3500, 'Cached shell + table must render before 5-s API timeout');
   await mode('offline');
-  const rebuy = '[data-session-rebuy-player=\'fixture-player\']';
+  const rebuy = '[data-session-open-player=\'fixture-player\']';
   await until('!!document.querySelector(' + JSON.stringify(rebuy) + ')');
   await gameClock(times.rebuy);
-  await click(rebuy);
+  await click(rebuy);await click('[data-session-sheet-action="other"]');
   let t = Date.now();
   await modal({chips: '2000'});
   let s = await getState();
@@ -219,8 +219,8 @@ try {
   if (s.total !== 1000 || s.players.length !== 1) throw Error('local add failed');
   const pid = s.players[0].player_id;
   await gameClock(times.cash);
-  await click('#session-action-mode-cash-out');
-  await click('[data-session-cash-out-player=\'' + pid + '\']');
+  await click('[data-session-open-player=\'' + pid + '\']');
+  await click('[data-session-sheet-action="cashout"]');
   await modal({chips: '1000'});
   await stateIs('s.session?.totalChips===0&&s.sessionPendingCount===4');
   await gameClock(times.finish);
@@ -289,7 +289,7 @@ try {
   console.log('Partial response: cached roster and totals intact, open ms', Math.round(stale));
   // A submits a rebuy under 503s, then the server confirms B. It must not be shown/replayed for B.
   await mode('writes-fail');
-  await click(rebuy);
+  await click(rebuy);await click('[data-session-sheet-action="other"]');
   await modal({chips: '400'});
   await stateIs('s.session?.totalChips===3400&&s.sessionPendingCount===1');
   stats = await statsUntil(s => s.attempts.filter(x => x.mode === 'writes-fail').length >= 3, 16000);

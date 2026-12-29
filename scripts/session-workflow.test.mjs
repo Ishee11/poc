@@ -1,0 +1,49 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readBuyInNominal,saveBuyInNominal,readLastSessionIntent,saveLastSessionIntent,noteSessionIntentAck,
+  resolveSessionIntentOperation,noteSessionIntentUndone,makeQuickIntentGuard,quickBuyKey } from "../web/js/session-workflow.js";
+test("nominal has no guessed default, is explicit and scoped to account and table",()=>{
+  assert.equal(readBuyInNominal("account:A","t1"),null);
+  for(const amount of [0,-5,1.5,NaN,Number.MAX_SAFE_INTEGER+1,"5000"])assert.equal(saveBuyInNominal("account:A","t1",amount),false);
+  assert.equal(saveBuyInNominal("account:A","t1",5000),true);
+  assert.equal(readBuyInNominal("account:A","t1"),5000);
+  assert.equal(readBuyInNominal("account:A","t2"),null);
+  assert.equal(readBuyInNominal("account:B","t1"),null);
+});
+test("last record identity never follows an unrelated ledger insertion",()=>{
+  const scope="account:A",table="record-table";
+  const requestId="my-command",op={id:"local-my-command",request_id:requestId,type:"buy_in",player_id:"A",chips:5000};
+  assert.equal(saveLastSessionIntent(scope,table,{kind:"buy_in",playerId:"A",amount:5000,requestIds:[requestId]}),true);
+  const remote={id:"different",type:"buy_in",player_id:"A",chips:5000};
+  assert.equal(resolveSessionIntentOperation(readLastSessionIntent(scope,table),[remote,op]),op);
+  assert.equal(resolveSessionIntentOperation(readLastSessionIntent(scope,table),[remote]),null);
+  assert.equal(noteSessionIntentAck(scope,table,"other","different"),false);
+  assert.equal(noteSessionIntentAck(scope,table,requestId,"server-op"),true);
+  const server={id:"server-op",type:"buy_in",player_id:"A",chips:5000};
+  assert.equal(resolveSessionIntentOperation(readLastSessionIntent(scope,table),[remote,server]),server);
+  assert.equal(resolveSessionIntentOperation(readLastSessionIntent(scope,table),[remote,{...server,chips:6000}]),null);
+  assert.equal(resolveSessionIntentOperation(readLastSessionIntent(scope,table),[remote,server,{type:"reversal",reference_id:"server-op"}]),null);
+  assert.equal(noteSessionIntentUndone(scope,table,remote),false);
+  assert.equal(noteSessionIntentUndone(scope,table,server),true);
+  assert.equal(resolveSessionIntentOperation(readLastSessionIntent(scope,table),[server]),null);
+  assert.equal(readLastSessionIntent("account:B",table),null);
+});
+test("two distinct purchases are a last-record package, never a fake one-operation undo",()=>{
+  const scope="account:A",table="double-table";
+  assert.equal(saveLastSessionIntent(scope,table,{kind:"buy_in",playerId:"A",amount:5000,requestIds:["x","x"]}),false);
+  assert.equal(saveLastSessionIntent(scope,table,{kind:"buy_in",playerId:"A",amount:5000,requestIds:["x","y"]}),true);
+  noteSessionIntentAck(scope,table,"x","server-x");
+  noteSessionIntentAck(scope,table,"y","server-y");
+  assert.deepEqual(readLastSessionIntent(scope,table).entries,[{requestId:"x",operationId:"server-x"},{requestId:"y",operationId:"server-y"}]);
+  assert.equal(resolveSessionIntentOperation(readLastSessionIntent(scope,table),[{id:"server-y",player_id:"A",type:"buy_in",chips:5000}]),null);
+});
+test("rapid repeated tap is suppressed until feedback ends; different players stay independent",()=>{
+  let t=1000;const guard=makeQuickIntentGuard({now:()=>t,quietMs:400});
+  const a=quickBuyKey("account:A","table","A",5000),b=quickBuyKey("account:A","table","B",5000);
+  const done=guard.acquire(a);
+  assert.equal(guard.status(a),"saving");assert.equal(guard.acquire(a),null);
+  const bDone=guard.acquire(b);assert.ok(bDone);bDone(false);
+  done(true);assert.equal(guard.status(a),"saved");
+  t+=399;assert.equal(guard.acquire(a),null);
+  t+=1;assert.equal(guard.status(a),null);assert.ok(guard.acquire(a));
+});
