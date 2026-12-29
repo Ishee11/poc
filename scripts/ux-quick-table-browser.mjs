@@ -169,14 +169,14 @@ function cdp(method,params={},sessionId) {
     proc.stdio[3].write(JSON.stringify({id,method,params,sessionId})+'\0');
   });
 }
-async function tab(width=390,height=844,browserContextId) {
+async function tab(width=390,height=844,browserContextId,path="/session/"+id) {
   const {targetId} = await cdp("Target.createTarget",{url:"about:blank",...(browserContextId?{browserContextId}:{})});
   const {sessionId} = await cdp("Target.attachToTarget",{targetId,flatten:true});
   await cdp("Runtime.enable",{},sessionId); await cdp("Page.enable",{},sessionId);
   await cdp("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:true,screenWidth:width,screenHeight:height},sessionId);
   await cdp("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:5},sessionId);
   await cdp("Network.enable",{},sessionId);
-  await cdp("Page.navigate",{url:origin+"/session/"+id},sessionId);
+  await cdp("Page.navigate",{url:origin+path},sessionId);
   return sessionId;
 }
 async function evalJS(t, expression) {
@@ -344,7 +344,13 @@ async function compactTableScenario(count,width,height){
   resetFixture(count,"admin");
   const {browserContextId}=await cdp("Target.createBrowserContext",{});
   try{
-    const t=await tab(width,height,browserContextId),total=count*openingAmount;
+    const fromLobby=count===1&&width===390;
+    const t=await tab(width,height,browserContextId,fromLobby?"/":"/session/"+id),total=count*openingAmount;
+    if(fromLobby){
+      await until(t,`document.body.dataset.screen==="lobby"&&document.querySelector("#active-session-select").value===${JSON.stringify(id)}&&${testVisible("#open-workspace-btn")}`,"PWA home shows current session");
+      await tap(t,"#open-workspace-btn");
+      await until(t,`location.pathname===${JSON.stringify("/session/"+id)}`,"continue current session as user does");
+    }
     await stateIs(t,`s.session?.id===${JSON.stringify(id)} && s.players.length===${count} && s.session.totalChips===${total} && s.adminMode && s.replayIdentityVerified && s.localRuntimeStatus==="available"`,"verified compact fixture");
     await until(t,'!!navigator.serviceWorker.controller && document.querySelector("#global-sync-bar").hidden',"quiet healthy fixture");
     assert.equal(await evalJS(t,`document.documentElement.scrollWidth<=innerWidth+1&&document.querySelectorAll('#players-wrap .player-row').length===${count}`),true);
