@@ -4724,3 +4724,23 @@ body[data-table-gesture-hold="true"]:has(#global-sync-bar[data-compact="true"]) 
 @media(max-width:720px) {
     #session-connection-dialog {margin:auto auto max(8px,env(safe-area-inset-bottom,0px));}
 }
+/* The temporary receipt must not change the maximum scroll offset just
+   before a touch at the bottom of a long mobile roster. Reserve an equal
+   amount of footer breathing room when the receipt is absent, rather than
+   retaining a visible empty panel. Keep its long text scrollable. */
+#screen-session[data-connection-compact="true"] #session-last-record {
+    height:50px; min-height:50px;
+}
+#screen-session[data-connection-compact="true"] #session-last-record .session-last-record-copy {
+    max-height:44px; overflow-y:auto; overscroll-behavior:contain;
+}
+@media(max-width:720px) {
+    #screen-session[data-connection-compact="true"]:has(#session-last-record[hidden]) {
+        padding-bottom:calc(max(8px,env(safe-area-inset-bottom,0px)) + 50px);
+    }
+}
+@media(min-width:721px) and (max-width:1079px) {
+    #screen-session[data-connection-compact="true"]:has(#session-last-record[hidden]) {
+        padding-bottom:58px;
+    }
+}
