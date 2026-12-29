@@ -9,7 +9,7 @@
         <meta name="theme-color" content="#0b1117" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="poker-local-first-session-writes" content="true" />
-        <meta name="poker-shell-version" content="v22-2026-12-10-buyin-confirm" />
+        <meta name="poker-shell-version" content="v26-2026-12-29-quiet-layout" />
         <meta
             name="apple-mobile-web-app-status-bar-style"
             content="black-translucent"
@@ -1159,6 +1159,7 @@
                             <div id="admin-account-empty" class="hint" hidden data-i18n="adminOwnership.empty">No accounts found.</div>
                         </section>
                         <div class="account-footer-actions" id="account-footer-actions" hidden>
+                            <button type="button" class="secondary" id="account-offline-preflight-btn" data-i18n="sync.preflight">Offline readiness</button>
                             <button
                                 type="button"
                                 class="secondary"
@@ -1235,6 +1236,22 @@
                         >
                             <span class="sync-status-dot" aria-hidden="true"></span>
                             <span id="session-sync-status-label" data-i18n="blinds.waiting">Connecting…</span>
+                            <div id="session-conflict-comparison" class="session-conflict-comparison" hidden>
+                                <h2 id="session-conflict-title"></h2>
+                                <p id="session-conflict-reason"></p>
+                                <div class="conflict-reading-grid">
+                                    <div class="conflict-reading">
+                                        <span data-i18n="sync.conflictDevice">On this device</span>
+                                        <strong id="session-conflict-local-chips">—</strong>
+                                        <small data-i18n="sync.conflictLocalChips">chips · saved locally</small>
+                                    </div>
+                                    <div class="conflict-reading conflict-reading-server">
+                                        <span data-i18n="sync.conflictServer">On the server</span>
+                                        <strong id="session-conflict-server-chips">—</strong>
+                                        <small id="session-conflict-server-label" data-i18n="sync.conflictServerUnavailable">No verified amount</small>
+                                    </div>
+                                </div>
+                            </div>
                             <button
                                 type="button"
                                 class="secondary sync-status-action"
@@ -1248,6 +1265,8 @@
                             role="alert"
                             hidden
                         ></div>
+
+                        <h3 id="session-conflict-local-label" data-i18n="sync.conflictLocalData" hidden>Saved local data</h3>
 
                         <div
                             class="stat session-balance-stat"
@@ -1335,20 +1354,21 @@
                             type="button"
                             id="session-action-mode-rebuy"
                             data-session-action-mode="rebuy"
-                            data-i18n="session.buyIn"
                         >
-                            Rebuy
+                            <span class="mode-check" aria-hidden="true">✓</span>
+                            <span data-i18n="session.buyIn">Rebuy</span>
                         </button>
                         <button
                             type="button"
                             id="session-action-mode-cash-out"
                             data-session-action-mode="cash-out"
-                            data-i18n="session.cashOut"
                         >
-                            Cash-out
+                            <span class="mode-check" aria-hidden="true">✓</span>
+                            <span data-i18n="session.cashOut">Cash-out</span>
                         </button>
                     </div>
 
+                    <div class="session-active-roster-heading" role="heading" aria-level="2"><span data-i18n="session.players">Players</span><small id="active-roster-count"></small></div>
                     <div class="actions" id="session-player-actions">
                         <button
                             type="button"
@@ -1368,17 +1388,39 @@
                             </span>
                         </button>
                     </div>
-                        <button type="button" id="session-undo-last-btn" class="secondary session-undo-last-btn" hidden data-i18n="session.undoLast">Undo last</button>
+                        <details id="session-actions-more" class="session-actions-more" hidden>
+                            <summary data-i18n-aria-label="session.moreActions" aria-label="More actions">···</summary>
+                            <div class="session-actions-popup">
+                                <button type="button" id="session-undo-last-btn" class="secondary session-undo-last-btn" hidden data-i18n="session.undoLast">Undo last</button>
+                            </div>
+                        </details>
                     </div>
 
-                    <div class="panel session-players-panel">
+                    <details class="panel session-players-panel" id="finished-roster-details" open>
+                        <summary id="finished-roster-summary" data-i18n="settlement.rosterDetails" hidden>Player details</summary>
+                        <div class="session-roster-columns" aria-hidden="true">
+                            <div class="session-roster-column-group">
+                                <span data-i18n="session.player">Player</span>
+                                <div><span data-i18n="common.buyIn">Buy in</span><span data-i18n="common.cashOut">Cash out</span></div>
+                            </div>
+                            <span data-i18n="session.actionColumn">Action</span>
+                        </div>
                         <div id="players-wrap"></div>
-                    </div>
+                    </details>
+                    <button id="session-conflict-retry" type="button" class="secondary" data-sync-action="retry" data-i18n="sync.retry" hidden>Retry synchronization</button>
+                    <div id="session-finished-preview" aria-label="Game calculation" data-i18n-aria-label="settlement.title" hidden></div>
+                    <details class="panel panel-disclosure" id="session-historical-transfers" hidden>
+                        <summary class="panel-title-row"><strong data-i18n="settlement.detailsLink">Calculation details and archive</strong></summary>
+                        <p class="hint" data-i18n="settlement.gameOnlyHint"></p>
+                        <h3 data-i18n="settlement.archiveTitle"></h3>
+                        <div id="session-historical-transfers-content" role="status"></div>
+                    </details>
 
                     <button
                         type="button"
                         class="session-open-results-btn"
                         id="session-open-results-btn"
+                        hidden
                     >
                         <img
                             src="/static/svg/11-calculator-outline-green.svg"
@@ -1386,10 +1428,10 @@
                             aria-hidden="true"
                         />
                         <span>
-                            <strong data-i18n="results.open"
+                            <strong id="session-results-title" data-i18n="results.open"
                                 >Open Results</strong
                             >
-                            <small data-i18n="results.openHint"
+                            <small id="session-results-hint" data-i18n="results.openHint"
                                 >Go to final settlement</small
                             >
                         </span>
@@ -1454,7 +1496,7 @@ class="results-close-bill-btn"
 						Только просмотр. Войдите как участник, чтобы вносить изменения.
 					</div>
                     <div class="panel" id="session-settlement-panel">
-                        <h3 data-i18n="settlement.title">Итоговые переводы</h3>
+                        <h3 id="results-section-title" data-i18n="settlement.title">Итоговые переводы</h3>
                         <p class="hint" data-i18n="settlement.gameOnlyHint"></p>
                         <div id="settlement-wrap"></div>
                         <details id="historical-transfers">
@@ -1646,7 +1688,7 @@ class="results-close-bill-btn"
                     <div class="panel">
                         <div class="toolbar">
                             <div>
-                                <h2 data-i18n="playersStats.title">
+                                <h2 data-i18n="stats.allPlayers">
                                     Player Statistics
                                 </h2>
                                 <div

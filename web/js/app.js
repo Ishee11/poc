@@ -106,30 +106,65 @@ function renderGlobalSync() {
   const bar=document.getElementById("global-sync-bar"), label=document.getElementById("global-sync-status");
   const detail=document.getElementById("global-sync-detail"), review=document.getElementById("global-sync-review"), retry=document.getElementById("global-sync-retry");
   if(!bar||!label||!detail||!review||!retry)return;
+  bar.dataset.compact="false";
   bar.hidden=!state.authUser;
-  if(bar.hidden){label.textContent="";detail.textContent="";review.hidden=true;retry.hidden=true;return;}
-  if(!currentScopeUsable()){label.textContent=ru("Офлайн-хранилище не готово","Offline storage not ready");detail.textContent="";review.hidden=true;retry.hidden=true;return;}
+  label.textContent="";detail.textContent="";detail.hidden=true;review.hidden=true;retry.hidden=true;
+  review.dataset.sessionId="";
+  if(bar.hidden)return;
+  if(!currentScopeUsable()){label.textContent=ru("Офлайн-хранилище не готово","Offline storage not ready");return;}
   const rows=state.outboxSessionStatuses || [];
   const pending=rows.reduce((n,r)=>n+r.pendingCount,0), blocked=rows.reduce((n,r)=>n+r.blockedCount,0);
   const frozen=state.localRuntimeStatus==="frozen", offline=navigator.onLine===false || state.apiReachable!==true;
+  const anyTableFrozen=rows.some(r=>r.frozen);
   const authBlocked=rows.some(r=>r.frozen&&r.errorKind==="authorization");
+  const onSessionScreen=document.body.dataset.screen==="session";
+  const onTableRoute=isSessionRoute();
+  const confirmed=Date.parse(state.sessionLastConfirmedAt||"");
+  const checkedAt=Number.isFinite(confirmed)
+    ? new Date(confirmed).toLocaleTimeString(getLanguage()==="en"?"en-GB":"ru-RU",{hour:"2-digit",minute:"2-digit",hour12:false}) : "";
+  const grant=readOfflineGrant(), grantExpiring=grant && grant.expires-Date.now()<2*3600000;
+  // A connected table can use the regular twenty-second ledger polls even
+  // when its event stream is unavailable. Two missed polls plus margin is
+  // a stale view; an empty global queue does not prove a checked ledger.
+  const tableFresh=!onTableRoute || Boolean(state.session && state.sessionDataSource==="server" &&
+    state.sessionRefreshStatus==="fresh" && !state.session.localStartPending && !state.session.localFinishPending &&
+    (state.session.status!=="active" || (Number.isFinite(confirmed)&&Date.now()-confirmed<=45_000)));
+  const clean=state.localRuntimeStatus==="available" && !state.localStorageLossDetected &&
+    state.outboxQueueKnown && !blocked && !pending && !offline && !anyTableFrozen && !authBlocked && !grantExpiring && tableFresh;
+  bar.dataset.compact=String(clean);
+  // Healthy state occupies no persistent UI. Readiness remains in Profile
+  // and is also available directly whenever this warning bar returns.
+  if(clean){bar.hidden=true;return;}
   if(state.localStorageLossDetected) label.textContent=ru("Локальная база изменилась. Старые записи могут быть утрачены; ввод приостановлен.","Local database changed. Previous entries may be lost; writes paused.");
   else if(frozen) label.textContent=t("sync.globalStorageFrozen");
+  else if(state.localRuntimeStatus!=="available") label.textContent=ru("Офлайн-хранилище не готово","Offline storage not ready");
   else if(!state.outboxQueueKnown) label.textContent=ru("Очередь ещё не проверена","Outbox not checked yet");
   else if(blocked) label.textContent=t("sync.globalBlocked",{count:blocked});
+  else if(anyTableFrozen) label.textContent=t("sync.globalBlocked",{count:rows.filter(r=>r.frozen).length});
   else if(pending) label.textContent=t("sync.globalPending",{count:pending});
   else if(offline) label.textContent=t("sync.globalOffline");
-  else label.textContent=t("sync.globalReady");
+  else if(!tableFresh) label.textContent=ru("Данные игры требуют сверки","Game data needs verification");
+  else if(grantExpiring) label.textContent=ru("Офлайн-доступ скоро истечёт","Offline access expires soon");
+  else label.textContent=ru("Нужно подтвердить вход","Sign-in must be verified");
+  const currentRow=rows.find(r=>r.sessionId===state.activeSessionId);
+  const currentDomain=onSessionScreen && currentRow?.frozen && currentRow.errorKind==="domain";
   const parts=[];
-  if(state.sessionLastConfirmedAt && Number.isFinite(Date.parse(state.sessionLastConfirmedAt))) parts.push(t("sync.globalConfirmed",{time:new Date(state.sessionLastConfirmedAt).toLocaleTimeString(getLanguage()==="en"?"en-GB":"ru-RU", {hour:"2-digit",minute:"2-digit",hour12:false})}));
-  if(isSessionRoute()&&state.session?.status==="active"&&!state.tableStreamHealthy&&!offline) parts.push(ru("Проверяем связь с игрой","Checking live connection"));
+  if(checkedAt&&onTableRoute) parts.push(t("sync.globalConfirmed",{time:checkedAt}));
+  if(onTableRoute && !tableFresh && (pending||blocked||offline)) parts.push(ru("Данные игры ещё не сверены","Game data not verified yet"));
+  if(onTableRoute&&!tableFresh&&state.session?.status==="active"&&!state.tableStreamHealthy&&!offline&&!currentDomain) parts.push(ru("Проверяем связь с игрой","Checking live connection"));
   if(authBlocked) parts.push(ru("Нужно подтвердить вход","Sign-in must be verified"));
-  const grant=readOfflineGrant();
-  if(grant && grant.expires-Date.now()<2*3600000) parts.push(ru("Офлайн-доступ скоро истечёт","Offline access expires soon"));
+  if(grantExpiring&&label.textContent!==ru("Офлайн-доступ скоро истечёт","Offline access expires soon")) parts.push(ru("Офлайн-доступ скоро истечёт","Offline access expires soon"));
   detail.textContent=parts.join(" · "); detail.hidden=!parts.length;
-  const target=rows.find(r=>r.frozen)||rows.find(r=>r.pendingCount>0);
+  // Current domain conflicts expose their own review/retry in the table
+  // card. Check the static markup, because queue refresh updates this
+  // aggregate strip before the local card has been re-rendered.
+  const currentReview=currentDomain && !frozen && !!document.getElementById("session-conflict-retry");
+  const globalRows=currentReview?rows.filter(r=>r.sessionId!==state.activeSessionId):rows;
+  const target=globalRows.find(r=>r.frozen)||globalRows.find(r=>r.pendingCount>0);
+  const otherTrouble=globalRows.some(r=>r.pendingCount||r.blockedCount||r.frozen);
   review.hidden=!target;review.dataset.sessionId=target?.sessionId||"";
-  retry.hidden=!(frozen||blocked||pending||offline||!state.outboxQueueKnown);
+  retry.hidden=!(frozen||blocked||pending||offline||anyTableFrozen||!state.outboxQueueKnown||!tableFresh||state.localRuntimeStatus!=="available") ||
+    Boolean(currentReview&&!otherTrouble&&!authBlocked&&!offline&&state.outboxQueueKnown&&state.localRuntimeStatus==="available");
   retry.textContent=authBlocked?ru("Войти","Sign in"):t("sync.retry");
 }
 async function retryGlobalSync() {
@@ -159,7 +194,7 @@ function initGlobalSync(){
     if(id && currentScopeUsable())void openSession(id);
   });
   document.getElementById("global-sync-retry")?.addEventListener("click",()=>void retryGlobalSync());
-  document.getElementById("offline-preflight-btn")?.addEventListener("click",()=>void openOfflinePreflight());
+  for(const id of ["offline-preflight-btn","account-offline-preflight-btn"]) document.getElementById(id)?.addEventListener("click",()=>void openOfflinePreflight());
   for(const type of ["online","offline","poker-screen-change","poker-storage-failed"])window.addEventListener(type,()=>{renderGlobalSync();if(type==="poker-storage-failed")refreshSessionQueueUI();});
   document.addEventListener("visibilitychange",renderGlobalSync);
   onLanguageChange(renderGlobalSync);

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 
 const listeners = new Map();
 const deletedCaches = [];
@@ -109,7 +110,9 @@ function runFetch(request) {
 test("installs the versioned minimum shell without optional-asset failure", async () => {
   await runExtendable("install");
 
-  assert.equal(openedCacheName, "poker-session-control-shell-v25-2026-12-29-hardening");
+  assert.equal(openedCacheName, "poker-session-control-shell-v26-2026-12-29-quiet-layout");
+  const html = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
+  assert.ok(html.includes(`name="poker-shell-version" content="${openedCacheName.replace("poker-session-control-shell-", "")}"`));
   assert.ok(cachedRequiredAssets.includes("/"));
   assert.ok(cachedRequiredAssets.includes("/static/css/main.css"));
   assert.ok(cachedRequiredAssets.includes("/static/js/app.js"));

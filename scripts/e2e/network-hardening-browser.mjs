@@ -233,6 +233,15 @@ try {
   await click("#finish-session-btn");
   await confirm();
   await stateIs("s.session?.status==='finished'&&s.sessionPendingCount===1");
+  for (const [width,height] of [[375,667],[390,844]]) {
+    await page.call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:true,screenWidth:width,screenHeight:height});
+    await until(page,`(()=>{const box=s=>document.querySelector(s).getBoundingClientRect(), title=box(".app-brand h1"),
+      note=box("#workspace-game-time-note"), status=box("#workspace-status"), brand=box(".app-brand");
+      return note.width>0 && note.bottom<=status.top && title.width<=brand.width &&
+        title.left>=brand.left-1 && title.right<=brand.right+1 && document.documentElement.scrollWidth<=innerWidth+1;
+    })()`);
+    assert.match(await evaluate("document.querySelector('#workspace-status').textContent"),/ждёт подтверждения|awaiting confirmation/);
+  }
   await fetch(origin+"/__other-client-buyin");
   await openTable(table);
   await rebuy(100);
@@ -241,8 +250,46 @@ try {
   await statsUntil(s=>s.sessions[table].total_chips===2000,35000);
   await stateIs("s.sessionPendingCount===0&&s.sessionBlockedCount===1");
   assert.equal((await stats()).sessions[conflictTable].total_chips,100);
+  assert.notEqual(await evaluate("document.getElementById('screen-session').dataset.conflict"),"true","another table's rejection must not become this table's balance");
   console.log("PASS rejected finish does not starve independent table");
   await openTable(conflictTable);
+  for (const [width,height] of [[375,667],[390,844]]) {
+    await page.call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:true,screenWidth:width,screenHeight:height});
+    await evaluate("window.scrollTo(0,0)");
+    await until(page,`(()=>{const el=s=>document.querySelector(s),box=s=>el(s).getBoundingClientRect(),
+      card=box("#session-sync-status"),l=box("#session-conflict-local-chips"),r=box("#session-conflict-server-chips"),
+      action=box("#session-sync-status-action"),brand=box(".app-brand"),title=box(".app-brand h1");
+      return el("#screen-session").dataset.conflict==="true" && el("#session-conflict-local-chips").textContent==="0" &&
+      el("#session-conflict-server-chips").textContent==="100" && el("#session-conflict-server-label").textContent.match(/последний ответ|last server reply/) &&
+      title.left>=brand.left-1 && title.right<=brand.right+1 && card.top>=0 && l.right<=r.left && action.top>=Math.max(l.bottom,r.bottom) &&
+      action.bottom<=innerHeight+1 && action.height>=44 && document.documentElement.scrollWidth<=innerWidth+1 &&
+      box("#stat-total-chips-card").height===0 && !document.body.innerText.match(/ждёт подтверждения|awaiting confirmation/);
+    })()`);
+    await click('#session-sync-status-action[data-sync-action="review"]');
+    await until(page,`(()=>{const dialog=document.querySelector("#poker-conflict-review[open]"),apply=document.querySelector("#conflict-review-discard");
+      if(!dialog||!apply)return false;
+      const title=document.querySelector("#conflict-heading"),r=dialog.getBoundingClientRect(),b=apply.getBoundingClientRect();
+      return document.querySelector("#conflict-review-local-chips").textContent==="0" && document.querySelector("#conflict-review-server-chips").textContent==="100" &&
+        document.querySelector("#conflict-review-server-status").textContent.match(/на момент проверки|at the time of this check/) &&
+        getComputedStyle(title).color!=="rgb(0, 0, 0)" && r.left>=0 && r.right<=innerWidth+1 && b.bottom<=innerHeight+1 && b.height>=44 &&
+        !document.querySelector("#conflict-review-technical").open && document.querySelector("#conflict-review-export").classList.contains("secondary");
+    })()`);
+    await click("#poker-conflict-review .conflict-review-header button");
+    await until(page,"!document.querySelector('#poker-conflict-review[open]')");
+    await stateIs("s.sessionBlockedCount===1");
+  }
+  console.log("PASS separate local and last server 409 amounts; compact review at 375×667 and 390×844");
+  // A stale 409 is only evidence from the rejection, not a fresh server read.
+  await page.network(true);
+  await click('#session-sync-status-action[data-sync-action="review"]');
+  await until(page,`(()=>{const e=document.querySelector("#conflict-review-server-status");
+    return e && e.textContent.match(/Нет подтверждённых данных|No verified server data/) &&
+      document.querySelector("#conflict-review-server-chips").textContent==="—" &&
+      !document.querySelector("#conflict-review-discard");
+  })()`);
+  await click("#poker-conflict-review .conflict-review-header button");
+  await stateIs("s.sessionBlockedCount===1");
+  await page.network(false);
   await click('#session-sync-status-action[data-sync-action="review"]');
   const review = "Array.from(document.querySelectorAll('#poker-conflict-review[open] button')).find(b => /Отменить мою попытку завершения|Discard my finish attempt/.test(b.textContent))";
   await until(page,"Boolean("+review+")");

@@ -8,6 +8,18 @@ const validTime = value => typeof value === 'string' && Number.isFinite(Date.par
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 const fieldCopy = (from, keys) => Object.fromEntries(keys.filter(k => from && Object.hasOwn(from,k)).map(k => [k,from[k]]));
 
+// The current table's persisted queue, never an account-wide replay error.
+// A 409 amount describes the last rejection, NOT a freshly read balance.
+export function isDomainConflict(queue) {
+  return Boolean(queue?.frozen && queue.errorKind === "domain" && queue.blockedCount > 0);
+}
+export function rejectedFinishRemaining(queue) {
+  const err = queue?.errorDetails;
+  const amount = err?.details?.remaining_chips;
+  return isDomainConflict(queue) && err?.status === 409 && err.code === "session_not_balanced" &&
+    int(amount) && amount !== 0 ? amount : null;
+}
+
 export function verifiedLedgerSnapshot(sessionId, res, previous, now = new Date().toISOString()) {
   const body = res?.body, s = body?.session;
   if (!res?.ok || res.status !== 200 || !id(sessionId) || s?.session_id !== sessionId || body.base ||
@@ -83,9 +95,11 @@ export async function openConflictReview({sessionId,client,loadLedger,isCurrent,
   const say = (ru,en) => getLanguage()==='en' ? en : ru;
   const el = (tag,text,parent) => {const e=document.createElement(tag); if (text!==null) e.textContent=text; parent?.append(e); return e;};
   const dialog=el('dialog',null,document.body); dialog.id='poker-conflict-review'; dialog.className='modal';
-  const title=el('h3',say('Разбор конфликта','Review conflict'),dialog); title.id='conflict-heading'; dialog.setAttribute('aria-labelledby',title.id);
-  const close=el('button',say('Закрыть','Close'),dialog); close.type='button'; close.onclick=()=>dialog.close();
-  const content=el('div',null,dialog), actions=el('div',null,dialog); actions.className='modal-actions';
+  const header=el('div',null,dialog); header.className='conflict-review-header';
+  const title=el('h3',say('Разбор конфликта','Review conflict'),header); title.id='conflict-heading'; dialog.setAttribute('aria-labelledby',title.id);
+  const close=el('button',say('Закрыть','Close'),header); close.type='button'; close.className='secondary'; close.onclick=()=>dialog.close();
+  const content=el('div',null,dialog), actions=el('div',null,dialog);
+  content.className='conflict-review-content'; actions.className='modal-actions conflict-review-actions';
   const alive=()=>dialog.open && dialog.isConnected && isCurrent();
   const guard = setInterval(()=>{if(!isCurrent() && dialog.open) dialog.close();},250);
   dialog.addEventListener('close',()=>{clearInterval(guard); dialog.remove();},{once:true});
@@ -99,27 +113,44 @@ export async function openConflictReview({sessionId,client,loadLedger,isCurrent,
   if (!review.commands.some(c=>c.status==='conflict')) {
     hint.textContent=say('В очереди этой игры сейчас нет отклонённых действий.','No rejected commands in this table’s queue.'); return;
   }
-  const describe = s => `${s.status==='active'?say('идёт','active'):s.status==='finished'?say('завершена','finished'):'?'} · ${say('внесено','buy-in')}: ${s.totalBuyIn??'?'} · ${say('выведено','cash-out')}: ${s.totalCashOut??'?'} · ${say('на столе','on table')}: ${s.totalChips??'?'} ${say('фишек','chips')}`;
-  hint.textContent=say('На устройстве (не подтверждено сервером): ','On this device (not confirmed by server): ')+(review.snapshot ? describe(review.snapshot.session):'—');
+  hint.textContent=say('Локальные записи не подтверждены сервером. Сверьте данные перед решением.', 'Local records are not confirmed by the server. Compare both readings before deciding.');
+  const amount = n => int(n) ? n.toLocaleString(getLanguage()==='en'?'en-GB':'ru-RU') : '—';
+  const describe = s => `${s.localFinishPending?say('попытка завершения','finish attempt'):s.status==='active'?say('игра идёт','active'):s.status==='finished'?say('игра завершена','finished'):'?'} · ${say('внесено','buy-in')}: ${amount(s.totalBuyIn)} · ${say('выведено','cash-out')}: ${amount(s.totalCashOut)}`;
+  const compare=el('div',null,content); compare.className='conflict-reading-grid';
+  const device=el('div',null,compare); device.className='conflict-reading';
+  el('span',say('На устройстве','On this device'),device);
+  const localChips=el('strong',amount(review.snapshot?.session?.totalChips),device);localChips.id='conflict-review-local-chips';
+  el('small',say('фишек · сохранено локально','chips · saved locally'),device);
+  el('small',review.snapshot?describe(review.snapshot.session):'—',device);
+  const serverCard=el('div',null,compare); serverCard.className='conflict-reading conflict-reading-server';
+  el('span',say('На сервере','On server'),serverCard);
+  const serverChips=el('strong','—',serverCard);serverChips.id='conflict-review-server-chips';
+  const remote=el('small',say('Проверяю состояние на сервере…','Checking the server’s state…'),serverCard);
+  remote.id='conflict-review-server-status';remote.setAttribute('role','status');
+  const technical=el('details',null,content);technical.id='conflict-review-technical';
+  el('summary',say('Технические сведения · очередь','Technical details · queue'),technical);
   for(const c of review.commands) {
     const kind = ({finish_session:say('Завершить игру','Finish table'),buy_in:say('Закуп','Buy-in'),cash_out:say('Вывод','Cash-out'),reverse_operation:say('Отмена операции','Reverse operation'),create_player:say('Новый игрок','New player'), start_session:say('Начать игру','Start table')})[c.kind] || c.kind;
     const status = c.status==='conflict'?say('отклонено / требует разбора','rejected / needs review'):c.status==='pending'?say('в очереди','queued'):c.status;
     const chips=c.last_error_details?.details?.remaining_chips;
-    el('p',`#${c.sequence} ${kind}: ${status}${c.last_error_details?.code?' ('+c.last_error_details.code+')':''}${int(chips)?' · '+say('остаток при отказе: ','remaining at rejection: ')+chips:''}`,content);
+    el('p',`#${c.sequence} ${kind}: ${status}${c.last_error_details?.code?' ('+c.last_error_details.code+')':''}${int(chips)?' · '+say('остаток при отказе: ','remaining at rejection: ')+amount(chips):''}`,technical);
   }
-  const remote=note('Проверяю состояние на сервере…','Checking the server’s state…'); remote.setAttribute('role','status');
-  button(say('Скачать журнал JSON','Download journal JSON'),()=>{
+  const exportButton=button(say('Скачать журнал JSON','Download journal JSON'),()=>{
     if (!alive()) return;
     const blob=new Blob([JSON.stringify(conflictJournal(sessionId,review,server),null,2)],{type:'application/json'});
     const url=URL.createObjectURL(blob), a=el('a',null,dialog); a.download='poker-conflict-'+sessionId+'.json'; a.href=url; a.click(); a.remove();
     setTimeout(()=>URL.revokeObjectURL(url),30_000);
   });
+  exportButton.className='secondary'; exportButton.id='conflict-review-export';
   try {server=verifiedLedgerSnapshot(sessionId,await loadLedger(),review.snapshot);} catch {server=null;}
   if (!alive()) return;
   if (!server) {
-    remote.textContent=say('Подтверждённое состояние сервера недоступно. Очередь сохранена. Открой разбор снова при устойчивой сети.','No verified server data. Your queue is intact. Reopen this review when connected.'); return;
+    remote.textContent=say('Нет подтверждённых данных','No verified server data');
+    note('Очередь сохранена. Открой разбор снова при устойчивой сети.','Your queue is intact. Reopen this review when connected.'); return;
   }
-  remote.textContent=say('На сервере на момент проверки: ','On the server at the time of this check: ')+describe(server.session);
+  serverChips.textContent=amount(server.session.totalChips);
+  remote.textContent=say('фишек · на момент проверки','chips · at the time of this check');
+  el('small',describe(server.session),serverCard);
   if (server.players.length) {
     const details=el('details',null,content); el('summary',say('Игроки на сервере','Players on server'),details);
     for (const p of server.players) el('p',`${p.name}: ${say('закуп','buy-in')} ${p.buy_in}, ${say('вывод','cash-out')} ${p.cash_out}`,details);
@@ -142,4 +173,5 @@ export async function openConflictReview({sessionId,client,loadLedger,isCurrent,
       if (dialog.open) dialog.close();
     } catch {if(alive()) note('Не удалось сохранить решение. Очередь оставлена без изменений.','Could not save your decision. The queue is unchanged.');}
   });
+  apply.id='conflict-review-discard'; apply.className='conflict-review-discard';
 }

@@ -19,6 +19,11 @@ import (
 	"github.com/ishee11/poc/internal/usecase"
 )
 
+// The disposable PostgreSQL fixture runs every migration at each setup;
+// shared CI runner CPU/IO contention can exceed the old two-second deadline.
+// This bound applies only to fixture setup and cleanup, not application requests.
+const testDBSetupTimeout = 20 * time.Second
+
 func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 
@@ -31,7 +36,7 @@ func testPool(t *testing.T) *pgxpool.Pool {
 	}
 	ensureSafeTestDSN(t, dsn)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testDBSetupTimeout)
 	defer cancel()
 
 	pool, err := pgxpool.New(ctx, dsn)
@@ -71,7 +76,9 @@ func ensureSafeTestDSN(t *testing.T, dsn string) {
 
 func cleanDB(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	_, err := pool.Exec(context.Background(), `
+	ctx, cancel := context.WithTimeout(context.Background(), testDBSetupTimeout)
+	defer cancel()
+	_, err := pool.Exec(ctx, `
 		TRUNCATE TABLE offline_creation_receipts, audit_events, outbox_events, idempotency_keys, operations, settlement_transfers, session_expense_payments, session_expense_participants, session_expenses, session_participants, auth_oidc_flows, auth_identities, auth_sessions, login_attempts, user_players, users, sessions, players
 		RESTART IDENTITY CASCADE
 	`)
