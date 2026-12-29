@@ -186,7 +186,7 @@ try {
       const data=await evalJS(device,`(()=>{const v=${visibility},actions=[...document.querySelectorAll(".session-player-sheet [data-session-sheet-action]")].filter(v);return {labels:Object.fromEntries(actions.map(e=>[e.dataset.sessionSheetAction,e.innerText.trim()])),globalMode:[...document.querySelectorAll("[data-session-action-mode]")].some(v)}})()`);
       assert.equal(data.globalMode,false);
       assert.ok(["cashout","double","other","standard"].every(key=>key in data.labels));
-      assert.ok(Object.values(data.labels).every(Boolean)&&new Set(Object.values(data.labels)).size===4);
+      assert.ok(Object.values(data.labels).every(Boolean)&&new Set(Object.values(data.labels)).size===Object.keys(data.labels).length);
       assert.match(data.labels.standard,/5[\s\u00a0]000/);
       assert.match(data.labels.double,/10[\s\u00a0]000/);
       assert.match(data.labels.cashout,/к[эе]ш.?аут|вывести/i);

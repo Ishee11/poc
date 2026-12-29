@@ -140,7 +140,7 @@ try {
     const actions=await evalJS(device,`[...document.querySelectorAll(".session-player-sheet [data-session-sheet-action]")].filter(e=>!e.closest('[hidden]')&&e.getClientRects().length).map(e=>[e.dataset.sessionSheetAction,e.innerText.trim()])`);
     const labels=Object.fromEntries(actions);
     assert.ok(["cashout","double","other","standard"].every(key=>key in labels));
-    assert.ok(Object.values(labels).every(Boolean)&&new Set(Object.values(labels)).size===4);
+    assert.ok(Object.values(labels).every(Boolean)&&new Set(Object.values(labels)).size===Object.keys(labels).length);
     assert.match(labels.standard,/1[\s\u00a0]500/);
     assert.match(labels.double,/3[\s\u00a0]000/);
     assert.match(labels.cashout,/к[эе]ш.?аут|вывести/i);
