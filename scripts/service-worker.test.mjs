@@ -109,10 +109,11 @@ function runFetch(request) {
 test("installs the versioned minimum shell without optional-asset failure", async () => {
   await runExtendable("install");
 
-  assert.equal(openedCacheName, "poker-session-control-shell-v23-2026-12-29-offline-first");
+  assert.equal(openedCacheName, "poker-session-control-shell-v24-2026-12-29-game-time");
   assert.ok(cachedRequiredAssets.includes("/"));
   assert.ok(cachedRequiredAssets.includes("/static/css/main.css"));
   assert.ok(cachedRequiredAssets.includes("/static/js/app.js"));
+  assert.ok(cachedRequiredAssets.includes("/static/js/game-time.js"));
   assert.ok(cachedRequiredAssets.includes("/static/js/startup.js"));
   assert.ok(cachedRequiredAssets.includes("/static/js/account-ownership-ui.js"));
   assert.ok(cachedRequiredAssets.includes("/static/js/player-session-visibility.js"));

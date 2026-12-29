@@ -310,6 +310,7 @@ checkTranslations();
 for (const testFile of [
   "scripts/offline-db.test.mjs",
   "scripts/offline-first-flow.test.mjs",
+  "scripts/game-time.test.mjs",
   "scripts/test-blinds-offline.mjs",
   "scripts/offline-conflicts.test.mjs",
   "scripts/startup-bootstrap.test.mjs",

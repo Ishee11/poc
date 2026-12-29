@@ -18,14 +18,15 @@ const (
 )
 
 type Session struct {
-	id             SessionID
-	chipRate       valueobject.ChipRate
-	bigBlind       int64
-	currency       Currency
-	status         Status
-	createdAt      time.Time
-	finishedAt     *time.Time
-	expensesClosed bool
+	id                                    SessionID
+	chipRate                              valueobject.ChipRate
+	bigBlind                              int64
+	currency                              Currency
+	status                                Status
+	createdAt                             time.Time
+	finishedAt                            *time.Time
+	startedOccurredAt, finishedOccurredAt *time.Time
+	expensesClosed                        bool
 
 	// cached aggregates, derived from operations (source of truth)
 	totalBuyInCache   int64
@@ -152,6 +153,7 @@ func (s *Session) Finish(finishedAt time.Time) error {
 
 	s.status = StatusFinished
 	s.finishedAt = &finishedAt
+	s.finishedOccurredAt = nil
 
 	return nil
 }
@@ -167,3 +169,8 @@ func (s *Session) CreatedAt() time.Time {
 func (s *Session) FinishedAt() *time.Time {
 	return s.finishedAt
 }
+
+func (s *Session) StartedOccurredAt() *time.Time      { return s.startedOccurredAt }
+func (s *Session) FinishedOccurredAt() *time.Time     { return s.finishedOccurredAt }
+func (s *Session) SetStartedOccurredAt(t *time.Time)  { s.startedOccurredAt = t }
+func (s *Session) SetFinishedOccurredAt(t *time.Time) { s.finishedOccurredAt = t }

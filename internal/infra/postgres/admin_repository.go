@@ -150,7 +150,8 @@ func (r *AdminRepository) DeleteSessionFinish(tx usecase.Tx, sessionID entity.Se
 	tag, err := tx.Exec(ctx, `
 		UPDATE sessions
 		SET status = 'active',
-			finished_at = NULL
+			finished_at = NULL,
+ finished_occurred_at=NULL, finish_occurred_recorded_at=NULL
 		WHERE id = $1
 		  AND status = 'finished'
 	`, sessionID)

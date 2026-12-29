@@ -1,3 +1,4 @@
+import { validGameTime } from "./game-time.js";
 import { createRequestId } from "./network-contract.js";
 
 export function lifecycleCommand(kind, sessionId, sequence, payload, requestId = createRequestId(), now = new Date().toISOString()) {
@@ -23,7 +24,7 @@ export function newLocalSession({ sessionId, chipRate, bigBlind, currency, now =
 export function finishLocalSnapshot(snapshot, now = new Date().toISOString()) {
   if (snapshot.session.status !== "active" || Number(snapshot.session.totalChips) !== 0)
     throw new Error("Session is not balanced");
-  return { ...snapshot, session: { ...snapshot.session, status: "finished", finishedAt: now, localFinishPending: true },
+  return { ...snapshot, session: { ...snapshot.session, status: "finished", finishedAt: now, finishedOccurredAt: undefined, localFinishPending: true },
     local_revision: snapshot.local_revision + 1, last_server_refresh_status: "local" };
 }
 
@@ -31,11 +32,19 @@ export function acknowledgeLifecycle(snapshot, command, response) {
   const session = { ...snapshot.session };
   if (command.kind === "start_session") {
     if (response.body?.session_id !== command.session_id) throw new Error("Session acknowledgement mismatch");
+    // New servers may include the original accepted time and receipt time. A
+    // legacy acknowledgement leaves provisional values until a ledger read.
+    session.startTimeUnverified = !validGameTime(response.body?.created_at);
+    if (!session.startTimeUnverified) session.createdAt = response.body.created_at;
+    session.startedOccurredAt = validGameTime(response.body?.started_occurred_at);
     delete session.localStartPending;
   } else if (command.kind === "create_player") {
     if (response.body?.player_id !== command.payload.client_id) throw new Error("Player acknowledgement mismatch");
   } else if (command.kind === "finish_session") {
     if (!response.ok) throw new Error("Finish not confirmed");
+    session.finishTimeUnverified = !validGameTime(response.body?.finished_at);
+    if (!session.finishTimeUnverified) session.finishedAt = response.body.finished_at;
+    session.finishedOccurredAt = validGameTime(response.body?.finished_occurred_at);
     delete session.localFinishPending;
   } else throw new Error("Unknown lifecycle command");
   return { ...snapshot, session, local_revision: snapshot.local_revision + 1 };

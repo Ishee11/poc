@@ -102,8 +102,15 @@ async function modal(vals) {
       ')){let el=document.querySelector(\'[name=\'+JSON.stringify(k)+\']\');if(!el)throw Error(\'Missing field \'+k);el.value=v;el.dispatchEvent(new Event(\'input\',{bubbles:true}));el.dispatchEvent(new Event(\'change\',{bubbles:true}))}document.querySelector(\'#modal-confirm-btn\').click();return true})()');
   await until('!document.querySelector(\'#modal-form\')')
 }
+const times = { rebuy: '2026-12-28T13:05:00.000Z', start: '2026-12-28T13:45:00.000Z', buy: '2026-12-28T13:50:00.000Z', cash: '2026-12-28T14:10:00.000Z', finish: '2026-12-28T14:15:00.000Z' };
+// Only no-argument Date construction is shifted for simulated offline
+// actions. Date.now, grant expiry, replay leases and transport timers stay real.
+async function gameClock(time) {
+  await ev(`(()=>{window.__ActualDate ||= Date;const actual=window.__ActualDate, now=${JSON.stringify(time)};window.Date=now?class extends actual{constructor(...args){super(...(args.length?args:[now]));}}:actual;return true})()`);
+}
 try {
   await call('Page.enable');
+  await call('Emulation.setTimezoneOverride', {timezoneId:'Asia/Vladivostok'});
   await call('Network.enable');
   await call('Page.navigate', {url: base + '/session/fixture-session'});
   await until(
@@ -128,6 +135,7 @@ try {
   await mode('offline');
   const rebuy = '[data-session-rebuy-player=\'fixture-player\']';
   await until('!!document.querySelector(' + JSON.stringify(rebuy) + ')');
+  await gameClock(times.rebuy);
   await click(rebuy);
   let t = Date.now();
   await modal({chips: '2000'});
@@ -166,6 +174,7 @@ try {
   const grayStart = Date.now();
   await statsUntil(s => s.seen === 1, 22000);
   console.log('Passive recovery after server upgrade ms', Date.now() - grayStart);
+  await fetch(base + '/__timestamp?on=0'); // rollback only the optional timestamp capability after a lost ACK
   await mode('fast');
   await ev('window.dispatchEvent(new Event(\'online\'))');
   await until(
@@ -177,6 +186,14 @@ try {
   if (stats.sessions['fixture-session'].total_chips !== 3000 || stats.seen !== 1 ||
       !Object.values(stats.requests).some(n => n >= 2))
     throw Error('duplicate or lost');
+  const attempts=stats.attempts.filter(x=>x.rid===Object.keys(stats.requests)[0]&&['lost-ack','fast'].includes(x.mode));
+  assert.equal(attempts.find(x=>x.mode==='lost-ack').occurred_at,times.rebuy);
+  assert.equal(attempts.at(-1).occurred_at,null); // preceding core version never receives a new optional field
+  assert.equal(stats.ops['fixture-session'][0].occurred_at,times.rebuy); // receipt never changed
+  console.log('Timestamp-capability rollback: lost ACK replay did not backfill, overwrite, or duplicate the original event.');
+  await fetch(base + '/__timestamp?on=1');
+  await ev("window.dispatchEvent(new Event('online'))");
+  await stateIs('s.serverOfflineTimestampVersion===1 && s.authChecked');
   // Start, player creation, cash-out and finish with the browser actually offline.
   await net(true);
   await until('navigator.onLine===false');
@@ -184,6 +201,7 @@ try {
   await ev(
       '(()=>{history.pushState({},\'\', \'/\');window.dispatchEvent(new PopStateEvent(\'popstate\'))})()');
   await until('document.body.dataset.screen===\'lobby\'');
+  await gameClock(times.start);
   await click('#start-session-toggle');
   await modal({chip_rate: '1', big_blind: '100'});
   await stateIs(
@@ -192,16 +210,19 @@ try {
   const sid = s.id;
   if (!sid || sid === 'fixture-session') throw Error('start did not create local session');
   console.log('Local session', sid);
+  await gameClock(times.buy);
   await click('#session-add-player-btn');
   await modal({player_id: '__new__', name: 'Offline fixture', chips: '1000'});
   await stateIs('s.session?.totalChips===1000&&s.players.length===1');
   s = await getState();
   if (s.total !== 1000 || s.players.length !== 1) throw Error('local add failed');
   const pid = s.players[0].player_id;
+  await gameClock(times.cash);
   await click('#session-action-mode-cash-out');
   await click('[data-session-cash-out-player=\'' + pid + '\']');
   await modal({chips: '1000'});
   await stateIs('s.session?.totalChips===0&&s.sessionPendingCount===4');
+  await gameClock(times.finish);
   await click('#finish-session-btn');
   await modal({});
   await until(
@@ -209,6 +230,10 @@ try {
       ';return s.session?.status===\'finished\'&&s.sessionPendingCount===5})()');
   s = await getState();
   if (s.status !== 'finished' || s.total !== 0) throw Error('local finish failed');
+  const displayedGameTime=()=>ev('[...document.querySelectorAll("#workspace-title-date,#workspace-title-time,#workspace-finished-date,#workspace-finished-time")].map(e=>e.textContent)');
+  assert.deepEqual(await displayedGameTime(), ['28.12.2026','23:45','29.12.2026','00:15']);
+  assert.equal(await ev('document.getElementById("workspace-game-time-note").hidden'),false);
+  await gameClock(null);
   console.log('All offline lifecycle commands', s.pending, s.status);
   await mode('fast');
   await net(false);
@@ -228,6 +253,26 @@ try {
       stats.ops[sid]?.length !== 2 || stats.players[pid]?.player_id !== pid ||
       !stats.ops[sid].every(o => o.player_id === pid))
     throw Error('lifecycle server mismatch');
+  assert.equal(stats.sessions[sid].started_occurred_at,times.start);
+  assert.equal(stats.sessions[sid].finished_occurred_at,times.finish);
+  assert.equal(stats.sessions[sid].created_at,'2026-12-29T00:00:00Z');
+  assert.equal(stats.ops[sid][0].occurred_at,times.cash);
+  assert.equal(stats.ops[sid][1].occurred_at,times.buy);
+  assert.deepEqual(accepted.map(a=>a.occurred_at),[times.start,null,times.buy,times.cash,times.finish]);
+  await stateIs('s.sessionDataSource==="server"&&s.session.startedOccurredAt==="'+times.start+'"&&s.session.finishedOccurredAt==="'+times.finish+'"');
+  assert.deepEqual(await displayedGameTime(), ['28.12.2026','23:45','29.12.2026','00:15']);
+  assert.equal(await ev('document.getElementById("workspace-game-time-note").hidden'),true);
+  const opDisplay=await ev('document.getElementById("operations-wrap").textContent');
+  const opTimes=await ev(`[${JSON.stringify(times.buy)},${JSON.stringify(times.cash)}].map(v=>new Date(v).toLocaleString([],{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"}))`);
+  assert.ok(opDisplay.includes(opTimes[0]) && opDisplay.includes(opTimes[1]),opDisplay);
+  const pageStarted=await ev('performance.timeOrigin');
+  await net(true);await call("Page.reload",{ignoreCache:false});
+  await until("performance.timeOrigin!=="+pageStarted);
+  await stateIs('s.session?.id==="'+sid+'"&&s.sessionDataSource==="cache"');
+  assert.deepEqual(await displayedGameTime(), ['28.12.2026','23:45','29.12.2026','00:15']);
+  await net(false);await ev("window.dispatchEvent(new Event('online'))");
+  await stateIs('s.serverOfflineTimestampVersion===1 && s.authChecked');
+  console.log('Midnight game: local original dates and chronological server receipts survive ACK, cache reload and timezone display.');
   // API selectively stalls: never partially replace totals/roster/operations.
   await mode('fast');
   await ev(

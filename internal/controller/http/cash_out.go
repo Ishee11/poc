@@ -34,10 +34,11 @@ func (h *OperationHandler) CashOut(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ack, err := h.cashOutUC.Execute(r.Context(), command.CashOutCommand{
-		RequestID: req.RequestID,
-		SessionID: entity.SessionID(req.SessionID),
-		PlayerID:  entity.PlayerID(req.PlayerID),
-		Chips:     req.Chips,
+		OccurredAt: replayOccurredAt(r, req.OccurredAt),
+		RequestID:  req.RequestID,
+		SessionID:  entity.SessionID(req.SessionID),
+		PlayerID:   entity.PlayerID(req.PlayerID),
+		Chips:      req.Chips,
 	})
 
 	if err != nil {

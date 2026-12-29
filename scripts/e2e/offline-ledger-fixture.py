@@ -6,6 +6,8 @@ so a successful retry must reuse the durable request ID.
 import http.server, pathlib, json, time, urllib.parse, mimetypes, threading, sys
 root = pathlib.Path(__file__).resolve().parents[2] / 'web'
 capability = True
+timestamp_capability = True
+receipt_time = '2026-12-29T00:00:00Z'
 mode = 'fast'
 actor = 'fixture-account'
 lock = threading.Lock()
@@ -41,6 +43,15 @@ def rows(sid):
         p['profit_money'] = p['profit_chips']
     return list(out.values())
 
+def omit_timestamps(payload):
+    if timestamp_capability:
+        return payload
+    if isinstance(payload, dict):
+        return {k:omit_timestamps(v) for k,v in payload.items() if k not in ('occurred_at', 'started_occurred_at', 'finished_occurred_at')}
+    if isinstance(payload, list):
+        return [omit_timestamps(v) for v in payload]
+    return payload
+
 class Handler(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *a):
@@ -59,7 +70,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        global mode, actor, capability
+        global mode, actor, capability, timestamp_capability
         u = urllib.parse.urlsplit(self.path)
         p = u.path
         q = urllib.parse.parse_qs(u.query)
@@ -74,6 +85,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if p == '/__capability':
             capability = q['on'][0] == '1'
             self.respond(200, {'capability': capability})
+            return
+        if p == '/__timestamp':
+            timestamp_capability = q['on'][0] == '1'
+            self.respond(200, {'timestamp_capability': timestamp_capability})
             return
         if p == '/__mode':
             mode = q['m'][0]
@@ -126,6 +141,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             value = dict(enabled=True, telegram_enabled=False)
             if capability:
                 value['offline_first_version'] = 1
+                if timestamp_capability:
+                    value['offline_timestamp_version'] = 1
         elif p == '/auth/me':
             if actor == 'guest':
                 self.respond(401, {'error': 'guest is not signed in'})
@@ -147,7 +164,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.respond(404, {'error':'session not found'})
                 return
             with lock:
-                self.respond(200, dict(session=sessions[sid], players=rows(sid), operations=ops[sid]))
+                self.respond(200, omit_timestamps(dict(session=sessions[sid], players=rows(sid), operations=ops[sid])))
             return
         elif p == '/sessions/players':
             value = rows(sid)
@@ -160,13 +177,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         else:
             value = []
-        self.respond(200, value)
+        self.respond(200, omit_timestamps(value))
 
     def do_POST(self):
         p = urllib.parse.urlsplit(self.path).path
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         rid = data.get('request_id')
-        attempts.append(dict(t=round(time.monotonic() * 1000), path=p, actor=actor, expected=self.headers.get('X-Poker-Account'), rid=rid, mode=mode))
+        attempts.append(dict(t=round(time.monotonic() * 1000), path=p, actor=actor, expected=self.headers.get('X-Poker-Account'), rid=rid, mode=mode, occurred_at=data.get('occurred_at')))
         if not capability or not p.startswith('/offline/v1/'):
             self.respond(404, {'error': 'no such versioned write endpoint'})
             return
@@ -177,6 +194,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if mode in ('offline', 'all-slow', 'writes-fail'):
             self.respond(503, {'error': 'fixture offline'})
             return
+        occurred_at = data.get('occurred_at') if timestamp_capability else None
         with lock:
             requests[rid] = requests.get(rid, 0) + 1
             if rid in seen:
@@ -189,6 +207,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     sessions[sid] = dict(session_id=sid, status='active', chip_rate=data['chip_rate'], big_blind=data['big_blind'], currency=data['currency'], total_buy_in=0, total_cash_out=0, total_chips=0, created_at='2026-12-29T00:00:00Z', can_mutate=True)
                     ops[sid] = []
                     value = {'session_id': sid}
+                    if occurred_at:
+                        sessions[sid]['started_occurred_at'] = occurred_at
                 elif p == '/players':
                     pid = data['client_id']
                     players[pid] = dict(player_id=pid, player_name=data['name'], name=data['name'])
@@ -199,6 +219,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     ch = data['chips']
                     value = dict(operation_id='op-' + rid, request_id=rid, session_id=sid, player_id=pid, type=kind, chips=ch, created_at='2026-12-29T00:00:00Z')
                     ops[sid].insert(0, dict(id=value['operation_id'], type=kind, player_id=pid, chips=ch, created_at=value['created_at']))
+                    if occurred_at:
+                        value['occurred_at'] = occurred_at
+                        ops[sid][0]['occurred_at'] = occurred_at
                     sessions[sid]['total_buy_in' if kind == 'buy_in' else 'total_cash_out'] += ch
                     sessions[sid]['total_chips'] = sessions[sid]['total_buy_in'] - sessions[sid]['total_cash_out']
                 elif p == '/operations/reverse':
@@ -216,6 +239,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     )
                     ops[sid].insert(0, dict(id=reversal_id, type='reversal', player_id=pid, chips=chips,
                                             reference_id=target['id'], created_at=created))
+                    if occurred_at:
+                        value['occurred_at'] = occurred_at
+                        ops[sid][0]['occurred_at'] = occurred_at
                     balance = sessions[sid]
                     field = 'total_buy_in' if target['type'] == 'buy_in' else 'total_cash_out'
                     balance[field] -= chips
@@ -225,7 +251,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         self.respond(409, {'error': 'session_not_balanced', 'details': {'remaining_chips': sessions[sid]['total_chips']}})
                         return
                     sessions[sid]['status'] = 'finished'
+                    sessions[sid]['finished_at'] = receipt_time
                     value = b''
+                    if occurred_at:
+                        sessions[sid]['finished_occurred_at'] = occurred_at
                 else:
                     status = 405
                     value = {'error': 'unsupported'}
@@ -233,7 +262,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if mode == 'lost-ack' and p.startswith('/operations/') and (requests[rid] == 1):
             self.close_connection = True
             return
-        self.respond(status, value)
+        self.respond(status, omit_timestamps(value))
 s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
 (pathlib.Path(sys.argv[1]) / 'mock-port').write_text(str(s.server_address[1]))
 s.serve_forever()

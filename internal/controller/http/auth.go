@@ -33,11 +33,12 @@ func (h *AuthHandler) Config(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, AuthConfigResponse{
-		OfflineFirstVersion: version,
-		Enabled:             h.cookie.Enabled,
-		OpenRegistration:    true,
-		TelegramEnabled:     h.telegramAuthUC != nil && h.telegramAuthUC.Enabled(),
-		TelegramBotEnabled:  h.telegramChallengeUC != nil && h.telegramChallengeUC.Enabled(),
+		OfflineFirstVersion:     version,
+		OfflineTimestampVersion: version,
+		Enabled:                 h.cookie.Enabled,
+		OpenRegistration:        true,
+		TelegramEnabled:         h.telegramAuthUC != nil && h.telegramAuthUC.Enabled(),
+		TelegramBotEnabled:      h.telegramChallengeUC != nil && h.telegramChallengeUC.Enabled(),
 		TelegramBotUsername: func() string {
 			if h.telegramChallengeUC == nil {
 				return ""

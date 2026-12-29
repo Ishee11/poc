@@ -81,6 +81,7 @@ func (uc *GetSessionOperationsUseCase) execute(
 		}
 
 		result = append(result, OperationDTO{
+			OccurredAt:  op.OccurredAt(),
 			ID:          op.ID(),
 			Type:        op.Type(),
 			PlayerID:    op.PlayerID(),

@@ -37,7 +37,7 @@ func (uc *BuyInUseCase) Execute(ctx context.Context, cmd command.BuyInCommand) (
 	var acknowledgement OperationAcknowledgement
 	err := uc.txManager.RunInTx(ctx, func(tx Tx) error {
 		op, duplicate, err := IdempotentOperation(tx, uc.idempotencyRepo, uc.helper.opReader, cmd.RequestID, OperationFingerprint{
-			Type: entity.OperationBuyIn, SessionID: cmd.SessionID, PlayerID: cmd.PlayerID, Chips: cmd.Chips,
+			OccurredAt: cmd.OccurredAt, Type: entity.OperationBuyIn, SessionID: cmd.SessionID, PlayerID: cmd.PlayerID, Chips: cmd.Chips,
 		}, func() (*entity.Operation, error) { return uc.execute(tx, cmd) })
 		if err != nil {
 			return err
@@ -89,6 +89,8 @@ func (uc *BuyInUseCase) execute(tx Tx, cmd command.BuyInCommand) (*entity.Operat
 		return nil, err
 	}
 
+	occurred := acceptedOccurredAt(cmd.OccurredAt, op.CreatedAt())
+	op.SetOccurredAt(occurred)
 	// 5. сохраняем
 	if err := uc.helper.opWriter.Save(tx, op); err != nil {
 		return nil, err

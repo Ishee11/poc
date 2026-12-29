@@ -60,7 +60,7 @@ func (uc *ReverseOperationUseCase) Execute(ctx context.Context, cmd command.Reve
 			}
 			duplicate = true
 			op, err = uc.opReader.GetByRequestID(tx, cmd.RequestID)
-			if err != nil || op == nil || op.SessionID() != cmd.SessionID || op.Type() != entity.OperationReversal || op.ReferenceID() == nil || *op.ReferenceID() != cmd.TargetOperationID {
+			if err != nil || op == nil || op.SessionID() != cmd.SessionID || op.Type() != entity.OperationReversal || op.ReferenceID() == nil || *op.ReferenceID() != cmd.TargetOperationID || !compatibleOccurredAt(op.OccurredAt(), cmd.OccurredAt) {
 				return entity.ErrIdempotencyPayloadMismatch
 			}
 		} else {
@@ -72,7 +72,7 @@ func (uc *ReverseOperationUseCase) Execute(ctx context.Context, cmd command.Reve
 				return err
 			}
 			op, err = uc.opReader.GetByRequestID(tx, cmd.RequestID)
-			if err != nil || op == nil || op.SessionID() != cmd.SessionID || op.Type() != entity.OperationReversal || op.ReferenceID() == nil || *op.ReferenceID() != cmd.TargetOperationID {
+			if err != nil || op == nil || op.SessionID() != cmd.SessionID || op.Type() != entity.OperationReversal || op.ReferenceID() == nil || *op.ReferenceID() != cmd.TargetOperationID || !compatibleOccurredAt(op.OccurredAt(), cmd.OccurredAt) {
 				return entity.ErrIdempotencyPayloadMismatch
 			}
 		}
@@ -150,6 +150,8 @@ func (uc *ReverseOperationUseCase) execute(tx Tx, cmd command.ReverseOperationCo
 		return nil, err
 	}
 
+	occurred := acceptedOccurredAt(cmd.OccurredAt, op.CreatedAt())
+	op.SetOccurredAt(occurred)
 	// 7. сохраняем
 	if err := uc.opWriter.Save(tx, op); err != nil {
 		return nil, err

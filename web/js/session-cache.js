@@ -1,3 +1,4 @@
+import { validGameTime } from "./game-time.js";
 import { isValidSessionSnapshot } from "./offline-db.js";
 
 function isRecord(value) {
@@ -21,6 +22,8 @@ export function normalizeSession(raw, sessionId) {
     currency: raw.currency || "RUB",
     createdAt: raw.created_at ?? raw.createdAt,
     finishedAt: raw.finished_at ?? raw.finishedAt,
+    startedOccurredAt: validGameTime(raw.started_occurred_at ?? raw.startedOccurredAt),
+    finishedOccurredAt: validGameTime(raw.finished_occurred_at ?? raw.finishedOccurredAt),
     expensesClosed: Boolean(raw.expenses_closed ?? raw.expensesClosed),
     totalBuyIn: raw.total_buy_in ?? raw.totalBuyIn,
     totalCashOut: raw.total_cash_out ?? raw.totalCashOut,

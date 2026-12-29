@@ -3,6 +3,8 @@ package http
 import (
 	"io/fs"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/ishee11/poc/web"
 	httpSwagger "github.com/swaggo/http-swagger/v2"
@@ -173,4 +175,12 @@ func boundReplay(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+// Never consume client-observed timestamps outside the explicitly versioned replay route.
+func replayOccurredAt(r *http.Request, value *time.Time) *time.Time {
+	if !strings.HasPrefix(r.URL.Path, "/offline/v1/") {
+		return nil
+	}
+	return value
 }

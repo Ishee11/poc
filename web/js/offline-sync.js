@@ -1,3 +1,4 @@
+import { replayOccurredAt } from "./game-time.js";
 import {
   ERROR_KINDS,
   RETRY_ACTIONS,
@@ -87,19 +88,23 @@ export function validatePersistedSessionCommand(command) {
 }
 
 // Replay uses only the durable command identity, never values from the current form.
-export function sendPersistedCommand(command, expectedAccount, api) {
+export function sendPersistedCommand(command, expectedAccount, api, { timestampVersion = 0 } = {}) {
   const requestId = command.request_id, sessionId = command.session_id;
-  const payload = command.payload, identity = { expectedAccount, requestId, offlineV1: true };
+  const payload = command.payload;
+  const identity = { expectedAccount, requestId, offlineV1: true };
+  // Stable UTC capture recorded before any send; never use the retry time.
+  // Timestamp metadata is independent from the business fingerprint.
+  const occurredAt = timestampVersion === 1 ? replayOccurredAt(command.created_at) : undefined;
   switch (command.kind) {
-    case "start_session": return api.startSession({ ...identity, sessionId, chipRate: payload.chip_rate,
+    case "start_session": return api.startSession({ ...identity, occurredAt, sessionId, chipRate: payload.chip_rate,
       bigBlind: payload.big_blind, currency: payload.currency });
     case "create_player": return api.createPlayer(payload.name, { ...identity, playerId: payload.client_id });
-    case "finish_session": return api.finishSession({ ...identity, sessionId });
+    case "finish_session": return api.finishSession({ ...identity, occurredAt, sessionId });
     case "buy_in": case "cash_out": {
       const send = command.kind === "buy_in" ? api.buyIn : api.cashOut;
-      return send({ ...identity, sessionId, playerId: payload.player_id, chips: payload.chips });
+      return send({ ...identity, occurredAt, sessionId, playerId: payload.player_id, chips: payload.chips });
     }
-    case "reverse_operation": return api.reverseOperation({ ...identity, sessionId, operationId: payload.target_operation_id });
+    case "reverse_operation": return api.reverseOperation({ ...identity, occurredAt, sessionId, operationId: payload.target_operation_id });
     default: throw new TypeError("Unsupported replay command");
   }
 }

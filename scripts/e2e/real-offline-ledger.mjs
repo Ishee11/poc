@@ -16,7 +16,7 @@ try {
  const cookie=(await fs.readFile(dir+'/cookie','utf8')).trim();
  await call('Network.setCookie',{name:'sid',value:cookie,url:base, httpOnly:true, sameSite:'Lax'});
  await call("Page.navigate",{url:base});
- await until("(async()=>{const s="+stateExpr+";return s.authChecked&&s.authUser?.id&&s.localRuntimeStatus==='available'})()");
+ await until("(async()=>{const s="+stateExpr+";return s.authChecked&&s.authUser?.id&&s.localRuntimeStatus==='available'&&s.serverOfflineTimestampVersion===1})()");
  await until("!!navigator.serviceWorker.controller");
  await until("document.body.dataset.screen==='lobby'");
  await call('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
@@ -33,12 +33,27 @@ try {
  const before=await ev('performance.timeOrigin');const t=Date.now();await call('Page.reload',{ignoreCache:false});
  await until('performance.timeOrigin!=='+before);await until("(async()=>{const s="+stateExpr+";return s.session?.id==="+JSON.stringify(sid)+"&&s.sessionPendingCount===5})()");
  console.log('Offline hard reload',Date.now()-t,'ms, pending 5');
+ const originalCommands=await ev("(async()=>{const {scopedClient}=await import('/static/js/scoped-local-db.js');return scopedClient().listSessionProjectionCommands("+JSON.stringify(sid)+")})()");
+ if (originalCommands.length!==5) throw Error('Expected durable commands');
+ const occurred=Object.fromEntries(originalCommands.map(c=>[c.kind,c.created_at]));
+ await sleep(1600); // A measurable distinction between event time and receipt time.
+
  await call('Network.emulateNetworkConditions',{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1});
  await ev("window.dispatchEvent(new Event('online'))");
  await until("(async()=>{const s="+stateExpr+";return s.sessionPendingCount===0&&s.session?.status==='finished'&&s.operations.length>=2&&s.operations.every(o=>o.sync_status!=='pending')})()",30000);
  const ledger=await ev("(async()=>{let r=await fetch('/sessions/ledger?session_id="+sid+"');return {status:r.status,body:await r.json()}})()");
  console.log('Actual server ledger status',ledger.status,'chips',ledger.body?.session?.total_chips,'operations',ledger.body?.operations?.length);
  if(ledger.status!==200||ledger.body.session.status!=='finished'||ledger.body.session.total_chips!==0||ledger.body.operations.filter(o=>o.player_id===pid).length!==2)throw Error('actual ledger mismatch');
+ const eqTime=(a,b)=>Number.isFinite(Date.parse(a))&&Number.isFinite(Date.parse(b))&&Math.abs(Date.parse(a)-Date.parse(b))<2;
+ if(!eqTime(ledger.body.session.started_occurred_at,occurred.start_session) ||
+    !eqTime(ledger.body.session.finished_occurred_at,occurred.finish_session))
+   throw Error('Actual session event times differ from durable local timestamps');
+ for(const op of ledger.body.operations){
+   if (!eqTime(op.occurred_at,occurred[op.type])) throw Error('Actual operation event time mismatch '+op.type);
+ }
+ if(Date.parse(ledger.body.session.created_at)<=Date.parse(occurred.start_session))
+   throw Error('Authoritative recording time must differ from event time');
+ console.log('Real backend retained original local event timestamps separately from recording time.');
  console.log('REAL_BACKEND_BROWSER_PASS');
 } catch(e) {console.error(e.message);try{console.error(JSON.stringify(await getState()),await ev("document.body.innerText.slice(-1200)"))}catch{}process.exitCode=1}
 finally{ws.close()}

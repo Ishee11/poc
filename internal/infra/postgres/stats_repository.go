@@ -52,13 +52,15 @@ func (r *StatsRepository) ListSessions(
 			s.currency,
 			s.created_at,
 			s.finished_at,
+            s.started_occurred_at,
+            CASE WHEN s.status='finished' AND s.finished_at=s.finish_occurred_recorded_at THEN s.finished_occurred_at END,
 			COALESCE(SUM(CASE WHEN eo.type = 'buy_in' THEN eo.chips ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN eo.type = 'cash_out' THEN eo.chips ELSE 0 END), 0),
 			COUNT(DISTINCT eo.player_id)
 		FROM sessions s
 		LEFT JOIN effective_operations eo ON eo.session_id = s.id
-		WHERE ($1::timestamp IS NULL OR s.created_at >= $1::timestamp)
-		  AND ($2::timestamp IS NULL OR s.created_at < $2::timestamp)
+		WHERE ($1::timestamp IS NULL OR COALESCE(s.started_occurred_at,s.created_at) >= $1::timestamp)
+		  AND ($2::timestamp IS NULL OR COALESCE(s.started_occurred_at,s.created_at) < $2::timestamp)
 		  AND ($7::text IS NULL OR s.status = $7::text)
 		  AND (
 			s.status = 'finished'
@@ -106,6 +108,7 @@ func (r *StatsRepository) ListSessions(
 			&session.Currency,
 			&createdAt,
 			&finishedAt,
+			&session.StartedOccurredAt, &session.FinishedOccurredAt,
 			&session.TotalBuyIn,
 			&session.TotalCashOut,
 			&session.PlayerCount,
@@ -525,6 +528,8 @@ func (r *StatsRepository) ListPlayerSessions(
 			s.currency,
 			s.created_at,
 			s.finished_at,
+            s.started_occurred_at,
+            CASE WHEN s.status='finished' AND s.finished_at=s.finish_occurred_recorded_at THEN s.finished_occurred_at END,
 			COALESCE(SUM(CASE WHEN eo.type = 'buy_in' THEN eo.chips ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN eo.type = 'cash_out' THEN eo.chips ELSE 0 END), 0),
 			MAX(eo.created_at)
@@ -579,6 +584,7 @@ func (r *StatsRepository) ListPlayerSessions(
 			&stat.Currency,
 			&sessionCreatedAt,
 			&sessionFinishedAt,
+			&stat.StartedOccurredAt, &stat.FinishedOccurredAt,
 			&stat.BuyInChips,
 			&stat.CashOutChips,
 			&lastActivity,

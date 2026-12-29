@@ -21,7 +21,7 @@ func TestAuthConfigReportsOpenRegistration(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if body.OfflineFirstVersion != 1 || response.Header().Get("Cache-Control") != "no-store" {
+	if body.OfflineFirstVersion != 1 || body.OfflineTimestampVersion != 1 || response.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("missing fresh offline protocol capability")
 	}
 	if !body.Enabled {
@@ -67,7 +67,7 @@ func TestAuthConfigDoesNotAdvertiseGuardedReplayWhenAuthenticationDisabled(t *te
 	response := httptest.NewRecorder()
 	handler.Config(response, httptest.NewRequest(http.MethodGet, "/auth/config", nil))
 	var body AuthConfigResponse
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil || body.OfflineFirstVersion != 0 {
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil || body.OfflineFirstVersion != 0 || body.OfflineTimestampVersion != 0 {
 		t.Fatalf("unexpected offline protocol capability: %#v %v", body, err)
 	}
 }

@@ -48,10 +48,11 @@ func (h *SessionHandler) startSession(w http.ResponseWriter, r *http.Request, re
 		return
 	}
 	cmd := command.StartSessionCommand{
-		ClientID: req.ClientID,
-		ChipRate: req.ChipRate,
-		BigBlind: req.BigBlind,
-		Currency: entity.Currency(req.Currency),
+		OccurredAt: replayOccurredAt(r, req.OccurredAt),
+		ClientID:   req.ClientID,
+		ChipRate:   req.ChipRate,
+		BigBlind:   req.BigBlind,
+		Currency:   entity.Currency(req.Currency),
 	}
 	if principal != nil {
 		cmd.UserID = principal.UserID
