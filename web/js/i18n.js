@@ -626,6 +626,7 @@ const translations = {
     "error.failedBuyIn": "Failed to apply buy in",
     "error.failedCashOut": "Failed to apply cash out",
     "error.localSessionSaveFailed": "Failed to save the action on this device. Nothing was queued.",
+    "notice.playerAlreadyInGame": "This player has already joined the game. Nothing was queued.",
     "error.failedAddPlayer": "Failed to add player to session",
     "error.failedCreateAdd": "Player created, but add to session failed",
     "error.failedFinish": "Failed to finish session",
@@ -1327,6 +1328,7 @@ const translations = {
     "error.failedBuyIn": "Не удалось применить бай-ин",
     "error.failedCashOut": "Не удалось применить кэш-аут",
     "error.localSessionSaveFailed": "Не удалось сохранить действие на устройстве. В очередь ничего не добавлено.",
+    "notice.playerAlreadyInGame": "Игрок уже за столом. В очередь ничего не добавлено.",
     "error.failedAddPlayer": "Не удалось добавить игрока в сессию",
     "error.failedCreateAdd":
       "Игрок создан, но добавить его в сессию не удалось",

@@ -1,4 +1,4 @@
-import { createLocalDatabaseClient, LOCAL_DB_NAME } from "./offline-db.js";
+import { createLocalDatabaseClient, LOCAL_DB_NAME, SESSION_REVISION_CONFLICT_CODE } from "./offline-db.js";
 import { accountScope, hasOfflineGrant } from "./offline-identity.js";
 import { state } from "./state.js";
 import { createRequestId } from "./network-contract.js";
@@ -60,6 +60,7 @@ export function markStorageRecovered(scope = accountScope()) {
 }
 const durableWrites = new Set(["writeLocalSessionBatch", "writeProjectedSnapshotWithCommand", "writeProjectedSnapshotWithReverseCommand", "cancelPendingOutboxCommand", "resolveReviewedConflict"]);
 const logicalErrors = error => error?.code === "storage_suspended" || error?.code === "session_queue_frozen" ||
+  error?.code === SESSION_REVISION_CONFLICT_CODE ||
   error instanceof TypeError && !/index(ed)?db|storage/i.test(String(error.message)) ||
   /(?:revision changed|session changed|duplicate local command|command already exists|session mismatch)/i.test(String(error?.message));
 function storageInstanceMismatch(scope) {

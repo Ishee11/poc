@@ -9,8 +9,10 @@ import {
   createPendingCommand,
   createPendingReverseCommand,
   createSingleFlightCommitter,
+  rebaseSessionCommandOnce,
   LocalProjectionError,
   projectSessionCommand,
+  prepareAddPlayerSnapshot,
   projectReverseSessionCommand,
   reconcileSessionOperationAcknowledgement,
   reapplyPendingSessionCommands,
@@ -478,4 +480,41 @@ test("undoing the only buy-in removes the player, online or before sending", () 
   assert.deepEqual(reversed.players, original.players);
   assert.equal(reversed.session.totalBuyIn, original.session.totalBuyIn);
   assert.deepEqual(reversed.operations.map(({ type }) => type), ["reversal", "buy_in"]);
+});
+
+test("local revision rebase repeats only a proven CAS abort once and requires current context", async () => {
+  const conflict = Object.assign(new Error("Session changed"), {code:"session_revision_changed"});
+  let calls = 0;
+  const once = await rebaseSessionCommandOnce(async () => {
+    if (++calls === 1) throw conflict;
+    return "committed";
+  }, () => true);
+  assert.equal(once,"committed");
+  assert.equal(calls,2);
+
+  for (const [failure, current, expectedCalls] of [
+    [conflict,false,1],
+    [conflict,true,2],
+    [new Error("IndexedDB write failed"),true,1],
+    [new Error("Session changed; unknown error outcome"),true,1],
+    [Object.assign(new Error("Table frozen"),{code:"session_queue_frozen"}),true,1],
+    [Object.assign(new Error("Storage suspended"),{code:"storage_suspended"}),true,1],
+  ]) {
+    calls=0;
+    await assert.rejects(rebaseSessionCommandOnce(async()=>{calls++;throw failure;},()=>current), error=>error===failure);
+    assert.equal(calls,expectedCalls);
+  }
+});
+
+test("an add-player rebase cannot silently turn a concurrent add into a rebuy", () => {
+  const current=baseSnapshot();
+  assert.throws(()=>prepareAddPlayerSnapshot(current,{playerId:"player-1",playerName:"Player One",newPlayer:false}),
+    {code:"player_already_in_game"});
+  assert.throws(()=>prepareAddPlayerSnapshot(current,{playerId:"new-id",playerName:"  PLAYER  ONE ",newPlayer:true}),
+    {code:"player_name_conflict"});
+  const settled=baseSnapshot({players:current.players.map(p=>({...p,in_game:false}))});
+  assert.strictEqual(prepareAddPlayerSnapshot(settled,{playerId:"player-1",playerName:"Player One",newPlayer:false}),settled);
+  const added=prepareAddPlayerSnapshot(current,{playerId:"new-id",playerName:"Distinct",newPlayer:true});
+  assert.equal(added.players.length,2);
+  assert.equal(current.players.length,1,"preparing a new player must not mutate the read snapshot");
 });

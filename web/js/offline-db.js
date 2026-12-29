@@ -2,6 +2,13 @@ export const LOCAL_DB_NAME = "poker-session-local";
 export const LOCAL_DB_VERSION = 2;
 export const LOCAL_RUNTIME_CHANGE_EVENT = "poker-local-runtime-change";
 
+// Only an intact snapshot's compare-and-swap revision mismatch is retryable.
+// All such exceptions occur before this transaction writes any command.
+export const SESSION_REVISION_CONFLICT_CODE = "session_revision_changed";
+function revisionConflict(message) {
+  return Object.assign(new Error(message), { code: SESSION_REVISION_CONFLICT_CODE });
+}
+
 const STORE_SESSION_SNAPSHOTS = "session_snapshots";
 const STORE_OUTBOX = "outbox";
 const STORE_SYNC_STATE = "sync_state";
@@ -532,8 +539,10 @@ export function createLocalDatabaseClient({
           const existing = await requestResult(outbox.get(command.request_id));
           if (existing) throw new Error("Command already exists; reload current snapshot");
           const current = await requestResult(snapshots.get(snapshot.session_id));
-          if (!current || current.local_revision !== expectedRevision)
+          if (!isValidSessionSnapshot(current))
             throw new Error("Session changed; retry with latest snapshot");
+          if (current.local_revision !== expectedRevision)
+            throw revisionConflict("Session changed; retry with latest snapshot");
         }
         await requestResult(snapshots.put(snapshot));
         await requestResult(outbox.put(command));
@@ -561,14 +570,22 @@ export function createLocalDatabaseClient({
     await runTransaction([STORE_SESSION_SNAPSHOTS, STORE_OUTBOX], "readwrite", async (transaction, records) => {
       const snapshots = transaction.objectStore(STORE_SESSION_SNAPSHOTS);
       const outbox = transaction.objectStore(STORE_OUTBOX);
-      const current = await requestResult(snapshots.get(snapshot.session_id));
-      if (expectedRevision === null ? Boolean(current) : current?.local_revision !== expectedRevision)
-        throw new Error("Session revision changed");
       requireUnblockedSession(records, snapshot.session_id);
+      const current = await requestResult(snapshots.get(snapshot.session_id));
+      const ids = new Set();
       for (const command of commands) {
-        if (await requestResult(outbox.get(command.request_id))) throw new Error("Duplicate local command");
-        await requestResult(outbox.put(command));
+        if (ids.has(command.request_id) || await requestResult(outbox.get(command.request_id)))
+          throw new Error("Duplicate local command");
+        ids.add(command.request_id);
       }
+      // An existing snapshot's revision disagreement is the only rebase
+      // signal. Missing/corrupt state or a duplicate/blocked batch is not.
+      if (expectedRevision === null ? Boolean(current) : !isValidSessionSnapshot(current) || current.local_revision !== expectedRevision) {
+        if (expectedRevision !== null && isValidSessionSnapshot(current))
+          throw revisionConflict("Session revision changed");
+        throw new Error("Session revision changed");
+      }
+      for (const command of commands) await requestResult(outbox.put(command));
       await requestResult(snapshots.put(snapshot));
     });
     emitChange({ type: "local_projection_committed", sessionId: snapshot.session_id });
