@@ -366,6 +366,16 @@ try {
       "retargeted touch opened a different player's action sheet");
   }
 
+  // The trusted keyboard activation of a deliberately focused player remains
+  // accessible after a canceled pointer gesture; the guard is pointer-only.
+  await evalJS(device,`document.querySelector(${JSON.stringify(player(a))}).focus({preventScroll:true})`);
+  await cdp("Input.dispatchKeyEvent",{type:"rawKeyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13},device);
+  await cdp("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13},device);
+  await waitVisible(device,".session-player-sheet","keyboard opens the intended player");
+  assert.match(await evalJS(device,'document.querySelector(".session-player-sheet").textContent'),/Алексей/);
+  await closeDialog(device);
+  await noMutationSince(device,0,0);
+
   // A true physical double tap (same hit point, rapid second tap) must not
   // become two intentional entries. No extra confirmation modal on standard.
   const xy=await point(device,quick(a));
