@@ -177,7 +177,15 @@ func (h *AdminHandler) UpdateSessionConfig(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if err := h.updateSessionConfigUC.Execute(r.Context(), entity.SessionID(sessionID), req.ChipRate, req.BigBlind, entity.Currency(req.Currency)); err != nil {
+	currency := entity.Currency("")
+	if req.Currency != nil {
+		currency = entity.Currency(*req.Currency)
+		if currency == "" {
+			writeError(w, r, entity.ErrInvalidCurrency)
+			return
+		}
+	}
+	if err := h.updateSessionConfigUC.Execute(r.Context(), entity.SessionID(sessionID), req.ChipRate, req.BigBlind, currency); err != nil {
 		writeError(w, r, err)
 		return
 	}
@@ -265,7 +273,7 @@ func (h *AdminHandler) requireAdminPrincipal(w http.ResponseWriter, r *http.Requ
 		return nil
 	}
 
-	principal, err := h.authUC.CurrentUser(r.Context(), cookie.Value)
+	principal, err := apiPrincipal(r, h.authUC, cookie.Value)
 	if err != nil {
 		writeError(w, r, err)
 		return nil

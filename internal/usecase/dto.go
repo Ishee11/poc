@@ -63,6 +63,7 @@ type OwnershipChange struct {
 }
 
 type OperationAcknowledgement struct {
+	OccurredAt        *time.Time                 `json:"occurred_at,omitempty"`
 	RequestID         string                     `json:"request_id"`
 	OperationID       entity.OperationID         `json:"operation_id"`
 	SessionID         entity.SessionID           `json:"session_id"`
@@ -76,6 +77,7 @@ type OperationAcknowledgement struct {
 }
 
 type PersistedOperationDetails struct {
+	OccurredAt  *time.Time           `json:"occurred_at,omitempty"`
 	OperationID entity.OperationID   `json:"operation_id"`
 	SessionID   entity.SessionID     `json:"session_id"`
 	PlayerID    entity.PlayerID      `json:"player_id"`
@@ -86,7 +88,8 @@ type PersistedOperationDetails struct {
 
 func NewOperationAcknowledgement(op *entity.Operation, duplicate bool) OperationAcknowledgement {
 	return OperationAcknowledgement{
-		RequestID: op.RequestID(), OperationID: op.ID(), SessionID: op.SessionID(),
+		OccurredAt: op.OccurredAt(),
+		RequestID:  op.RequestID(), OperationID: op.ID(), SessionID: op.SessionID(),
 		PlayerID: op.PlayerID(), Type: op.Type(), Chips: op.Chips(),
 		CreatedAt:        op.CreatedAt().UTC().Format("2006-01-02T15:04:05.999999999Z07:00"),
 		IdempotentReplay: duplicate,
@@ -95,6 +98,7 @@ func NewOperationAcknowledgement(op *entity.Operation, duplicate bool) Operation
 
 func NewPersistedOperationDetails(op *entity.Operation) PersistedOperationDetails {
 	return PersistedOperationDetails{
+		OccurredAt:  op.OccurredAt(),
 		OperationID: op.ID(), SessionID: op.SessionID(), PlayerID: op.PlayerID(),
 		Type: op.Type(), Chips: op.Chips(),
 		CreatedAt: op.CreatedAt().UTC().Format("2006-01-02T15:04:05.999999999Z07:00"),
@@ -120,6 +124,7 @@ type SessionPlayerDTO struct {
 }
 
 type OperationDTO struct {
+	OccurredAt  *time.Time           `json:"occurred_at,omitempty"`
 	ID          entity.OperationID   `json:"id"`
 	Type        entity.OperationType `json:"type"`
 	PlayerID    entity.PlayerID      `json:"player_id"`
@@ -159,16 +164,18 @@ type PlayerRank struct {
 }
 
 type SessionStat struct {
-	SessionID    entity.SessionID `json:"session_id"`
-	Status       entity.Status    `json:"status"`
-	ChipRate     int64            `json:"chip_rate"`
-	BigBlind     int64            `json:"big_blind"`
-	Currency     entity.Currency  `json:"currency"`
-	CreatedAt    string           `json:"created_at"`
-	FinishedAt   *string          `json:"finished_at,omitempty"`
-	TotalBuyIn   int64            `json:"total_buy_in"`
-	TotalCashOut int64            `json:"total_cash_out"`
-	PlayerCount  int64            `json:"player_count"`
+	StartedOccurredAt  *time.Time       `json:"started_occurred_at,omitempty"`
+	FinishedOccurredAt *time.Time       `json:"finished_occurred_at,omitempty"`
+	SessionID          entity.SessionID `json:"session_id"`
+	Status             entity.Status    `json:"status"`
+	ChipRate           int64            `json:"chip_rate"`
+	BigBlind           int64            `json:"big_blind"`
+	Currency           entity.Currency  `json:"currency"`
+	CreatedAt          string           `json:"created_at"`
+	FinishedAt         *string          `json:"finished_at,omitempty"`
+	TotalBuyIn         int64            `json:"total_buy_in"`
+	TotalCashOut       int64            `json:"total_cash_out"`
+	PlayerCount        int64            `json:"player_count"`
 }
 
 type PlayerOverallStat struct {

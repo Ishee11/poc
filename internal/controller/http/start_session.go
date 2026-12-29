@@ -22,6 +22,14 @@ import (
 // @Failure 500 {object} ErrorResponse
 // @Router /sessions/start [post]
 func (h *SessionHandler) StartSession(w http.ResponseWriter, r *http.Request) {
+	h.startSession(w, r, false)
+}
+
+func (h *SessionHandler) offlineStartSession(w http.ResponseWriter, r *http.Request) {
+	h.startSession(w, r, true)
+}
+
+func (h *SessionHandler) startSession(w http.ResponseWriter, r *http.Request, requireClientID bool) {
 	defer r.Body.Close()
 	principal, ok := h.access.requireAuthenticated(w, r)
 	if !ok {
@@ -35,10 +43,16 @@ func (h *SessionHandler) StartSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if requireClientID && req.ClientID == "" {
+		writeErr(w, r, http.StatusBadRequest, "client_id_required", nil)
+		return
+	}
 	cmd := command.StartSessionCommand{
-		ChipRate: req.ChipRate,
-		BigBlind: req.BigBlind,
-		Currency: entity.Currency(req.Currency),
+		OccurredAt: replayOccurredAt(r, req.OccurredAt),
+		ClientID:   req.ClientID,
+		ChipRate:   req.ChipRate,
+		BigBlind:   req.BigBlind,
+		Currency:   entity.Currency(req.Currency),
 	}
 	if principal != nil {
 		cmd.UserID = principal.UserID

@@ -80,6 +80,7 @@ func NewContainer(db *DB, configs ...*Config) *Container {
 		userPlayerLinkRepo,
 		txManager,
 		sessionIDGen,
+		idempotencyRepo,
 	)
 
 	buyInUC := usecase.NewBuyInUseCase(

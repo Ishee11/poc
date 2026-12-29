@@ -1,15 +1,21 @@
 package command
 
-import "github.com/ishee11/poc/internal/entity"
+import (
+	"github.com/ishee11/poc/internal/entity"
+	"time"
+)
 
 type StartSessionCommand struct {
-	UserID   entity.AuthUserID
-	ChipRate int64
-	BigBlind int64
-	Currency entity.Currency
+	OccurredAt *time.Time
+	UserID     entity.AuthUserID
+	ClientID   string
+	ChipRate   int64
+	BigBlind   int64
+	Currency   entity.Currency
 }
 
 type FinishSessionCommand struct {
-	RequestID string
-	SessionID entity.SessionID
+	OccurredAt *time.Time
+	RequestID  string
+	SessionID  entity.SessionID
 }

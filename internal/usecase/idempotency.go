@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"errors"
+	"time"
 
 	"github.com/ishee11/poc/internal/entity"
 )
@@ -11,6 +12,7 @@ type IdempotencyRepository interface {
 }
 
 type OperationFingerprint struct {
+	OccurredAt        *time.Time
 	Type              entity.OperationType
 	SessionID         entity.SessionID
 	PlayerID          entity.PlayerID
@@ -20,7 +22,7 @@ type OperationFingerprint struct {
 
 func (f OperationFingerprint) matches(op *entity.Operation) bool {
 	if op == nil || op.Type() != f.Type || op.SessionID() != f.SessionID ||
-		op.PlayerID() != f.PlayerID || op.Chips() != f.Chips {
+		op.PlayerID() != f.PlayerID || op.Chips() != f.Chips || !compatibleOccurredAt(op.OccurredAt(), f.OccurredAt) {
 		return false
 	}
 	if f.Type != entity.OperationReversal {

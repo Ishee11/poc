@@ -1,3 +1,6 @@
+import { playedStartAt } from "../game-time.js";
+import { accountScope } from "../offline-identity.js";
+import { readViewCache, readViewCacheEntry, writeViewCache, scopedClient, currentScopeUsable } from "../scoped-local-db.js";
 import { getSessions } from "../api.js";
 import { statusLabel, t } from "../i18n.js";
 import { state } from "../state.js";
@@ -12,52 +15,123 @@ import {
 } from "../utils.js";
 
 let sessionsRequestGeneration = 0;
+const activeCacheKey="sessions-active-v1", pendingCacheKey="sessions-pending-v1";
+const sessionIdOf=s=>s.session_id||s.id;
 
-export async function loadSessions() {
-  const requestGeneration = ++sessionsRequestGeneration;
-  const pageSize = state.overviewSessionsPageSize;
-  const page = state.overviewSessionsPage;
-  const res = await withLoading("#overview-sessions-wrap", () =>
-    getSessions({
-      guestPlayerId: state.authUser ? "" : state.guestPlayerId,
-      limit: pageSize + 1,
-      offset: page * pageSize,
-      status: state.overviewSessionsFilter,
-    }));
-
-  if (requestGeneration !== sessionsRequestGeneration) return;
-
-  if (!res.ok) {
-    console.error("loadSessions failed:", res.text);
-    state.overviewSessionPageItems = [];
-    state.overviewSessionsHasNextPage = false;
-    renderSessions();
-    return res;
+export function overlayPendingSessions(serverRows, pendingRows, filter="all", includeAllPending=true) {
+  const pending=new Map(pendingRows.map(row=>[sessionIdOf(row),row]));
+  const rows=serverRows.map(row=>pending.get(sessionIdOf(row))||row);
+  const included=new Set(rows.map(sessionIdOf));
+  if(includeAllPending) rows.unshift(...pendingRows.filter(row=>!included.has(sessionIdOf(row))));
+  return rows.filter(row=>filter==="all"||row.status===filter);
+}
+function describeLobby(status, at) {
+  state.lobbyViewStatus=status;
+  const el=document.getElementById("lobby-cache-status");if(!el)return;
+  el.hidden=false;el.replaceChildren();
+  const key=status==="fresh"?"sync.viewFresh":status==="cached"?"sync.viewCached":status==="loading"?"sync.viewLoading":"sync.viewUnavailable";
+  el.append(document.createTextNode(t(key,{time:at?new Date(at).toLocaleString():"—"})));
+  if(status==="cached"||status==="unavailable"){
+    const button=document.createElement("button");button.type="button";button.className="secondary";button.textContent=t("sync.viewRetry");button.onclick=()=>void loadSessions();el.append(" ",button);
   }
-
-  let sessions;
-  if (Array.isArray(res.body)) {
-    sessions = res.body;
-  } else if (Array.isArray(res.body?.sessions)) {
-    sessions = res.body.sessions;
-  } else if (Array.isArray(res.body?.items)) {
-    sessions = res.body.items;
-  } else {
-    sessions = [];
+}
+function unpackRows(result){
+  if(Array.isArray(result?.body))return result.body;
+  if(Array.isArray(result?.body?.sessions))return result.body.sessions;
+  if(Array.isArray(result?.body?.items))return result.body.items;
+  return [];
+}
+function sessionRow(snapshot, pending=false, blocked=false) {
+  const s=snapshot.session;
+  return { session_id:snapshot.session_id,status:s.status,created_at:s.createdAt,started_occurred_at:s.startedOccurredAt,
+    finished_at:s.finishedAt,finished_occurred_at:s.finishedOccurredAt,chip_rate:s.chipRate,big_blind:s.bigBlind,currency:s.currency,
+    total_buy_in:s.totalBuyIn,total_cash_out:s.totalCashOut,player_count:snapshot.players.length,
+    local_pending:pending||Boolean(s.localStartPending||s.localFinishPending||snapshot.operations?.some(o=>o.sync_status==="pending")),
+    local_blocked:blocked,local_time_unverified:Boolean(s.localStartPending||s.localFinishPending||s.startTimeUnverified||s.finishTimeUnverified) };
+}
+export function rememberLocalGame(snapshot,scope) {
+  if(scope!==accountScope()||!currentScopeUsable())return;
+  const st=state.outboxSessionStatuses?.find(r=>r.sessionId===snapshot.session_id);
+  const row=sessionRow(snapshot,false,Boolean(st?.frozen)),size=state.overviewSessionsPageSize;
+  // Independent overlay: a network result must never erase a locally
+  // projected row before we can read the durable journal again.
+  const oldPending=readViewCache(pendingCacheKey);
+  const pending=(Array.isArray(oldPending)?oldPending:[]).filter(other=>sessionIdOf(other)!==row.session_id);
+  if(row.local_pending||row.local_blocked)pending.push(row);
+  writeViewCache(pendingCacheKey,pending,scope);
+  for(const filter of ["all","active","finished"]){
+    const key="sessions:"+JSON.stringify([0,size,filter]),previous=readViewCache(key);
+    const rows=(Array.isArray(previous)?previous:[]).filter(other=>sessionIdOf(other)!==row.session_id);
+    if(filter==="all"||filter===row.status)rows.push(row);
+    rows.sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)));
+    writeViewCache(key,rows.slice(0,size+1),scope);
   }
-
-  if (!sessions.length && state.overviewSessionsPage > 0) {
-    state.overviewSessionsPage -= 1;
-    return loadSessions();
+  const active=readViewCache(activeCacheKey);
+  const rows=(Array.isArray(active)?active:[]).filter(other=>sessionIdOf(other)!==row.session_id);
+  if(row.status==="active")rows.unshift(row);
+  writeViewCache(activeCacheKey,rows,scope);
+}
+async function currentPending(scope){
+  const fallback=readViewCache(pendingCacheKey)||[];
+  if(scope!==accountScope()||!currentScopeUsable())return {rows:[],known:false};
+  try{
+    const snapshots=await scopedClient(scope).listPendingSessionSnapshots();
+    if(scope!==accountScope()||!currentScopeUsable())return {rows:[],known:false};
+    const rows=snapshots.map(s=>sessionRow(s,true,Boolean(state.outboxSessionStatuses?.find(r=>r.sessionId===s.session_id)?.frozen)));
+    writeViewCache(pendingCacheKey,rows,scope);
+    return {rows,known:true};
+  }catch{return {rows:Array.isArray(fallback)?fallback:[],known:false};}
+}
+function applySessionPage(serverRows,pendingRows,activeRows,filter,page,pageSize){
+  state.overviewSessionsHasNextPage=serverRows.length>pageSize;
+  state.overviewSessionPageItems=overlayPendingSessions(serverRows.slice(0,pageSize),pendingRows,filter,page===0);
+  state.overviewActiveSessions=overlayPendingSessions(activeRows,pendingRows,"active",true);
+  if(page===0&&filter==="all")state.overviewSessions=state.overviewSessionPageItems;
+  syncSelect();renderSessions();
+}
+export async function loadSessions({cacheOnly=false}={}){
+  const scope=accountScope(), generation=++sessionsRequestGeneration;
+  const pageSize=state.overviewSessionsPageSize,page=state.overviewSessionsPage,filter=state.overviewSessionsFilter;
+  const key="sessions:"+JSON.stringify([page,pageSize,filter]);
+  const cached=readViewCacheEntry(key),cachedActive=readViewCacheEntry(activeCacheKey);
+  const fallbackPending=readViewCache(pendingCacheKey)||[];
+  const stillCurrent=()=>scope===accountScope()&&generation===sessionsRequestGeneration&&state.overviewSessionsPage===page&&state.overviewSessionsFilter===filter;
+  const cachedRows=Array.isArray(cached?.data)?cached.data:[];
+  const activeRows=Array.isArray(cachedActive?.data)?cachedActive.data:cachedRows.filter(r=>r.status==="active");
+  applySessionPage(cachedRows,fallbackPending,activeRows,filter,page,pageSize);
+  describeLobby(cached||fallbackPending.length?"cached":cacheOnly?"unavailable":"loading",cached?.at);
+  let pending=await currentPending(scope);
+  if(!stillCurrent())return;
+  applySessionPage(cachedRows,pending.rows,activeRows,filter,page,pageSize);
+  if(cacheOnly || navigator.onLine===false){
+    describeLobby(cached||pending.rows.length?"cached":"unavailable",cached?.at);return;
   }
-
-  state.overviewSessionsHasNextPage = sessions.length > pageSize;
-  state.overviewSessionPageItems = sessions.slice(0, pageSize);
-  if (state.overviewSessionsPage === 0 && state.overviewSessionsFilter === "all") {
-    state.overviewSessions = state.overviewSessionPageItems;
-    syncSelect();
+  const opts={guestPlayerId:state.authUser?"":state.guestPlayerId};
+  const [res,activeRes]=await Promise.all([
+    getSessions({...opts,limit:pageSize+1,offset:page*pageSize,status:filter}),
+    getSessions({...opts,limit:100,offset:0,status:"active"}),
+  ]);
+  if(!stillCurrent())return;
+  pending=await currentPending(scope);
+  if(!stillCurrent())return;
+  if(!res.ok){describeLobby(cached||pending.rows.length?"cached":"unavailable",cached?.at);return res;}
+  if(!pending.known && (state.localRuntimeStatus==="frozen"||pending.rows.length)){
+    // If IDB becomes unreadable, retain known projected rows and cache; a
+    // network response alone cannot determine whether a queue exists.
+    describeLobby("cached",cached?.at);return res;
   }
-  renderSessions();
+  const serverRows=unpackRows(res);
+  if(!serverRows.length && page>0 && !pending.rows.some(r=>filter==="all"||r.status===filter)){
+    state.overviewSessionsPage=page-1;return loadSessions();
+  }
+  const activeServer=activeRes.ok?unpackRows(activeRes):activeRows;
+  const safeRows=overlayPendingSessions(serverRows,pending.rows,filter,page===0);
+  // Keep the raw pagination count in RAM, and the local projection in disk
+  // cache even if the app is closed immediately after this write.
+  writeViewCache(key,safeRows,scope);
+  if(activeRes.ok)writeViewCache(activeCacheKey,overlayPendingSessions(activeServer,pending.rows,"active",true),scope);
+  applySessionPage(serverRows,pending.rows,activeServer,filter,page,pageSize);
+  describeLobby(activeRes.ok?"fresh":"cached",Date.now());
   return res;
 }
 
@@ -86,9 +160,9 @@ export function renderSessions() {
       return `
         <div class="session-row clickable-row" data-open-session="${escapeHtml(id)}" tabindex="0" role="button">
           <div class="row-main">
-            <div class="row-title">${escapeHtml(formatDate(session.created_at))}</div>
+            <div class="row-title">${escapeHtml(formatDate(playedStartAt(session)))}${session.local_time_unverified ? ` <small class="muted">${escapeHtml(t("session.gameTimeUnverifiedShort"))}</small>` : ""}</div>
             <div class="inline-stats">
-              <span class="status-pill status-${escapeHtml(session.status || "unknown")}">${escapeHtml(statusLabel(session.status || "-"))}</span>
+              <span class="status-pill status-${escapeHtml(session.status || "unknown")}">${escapeHtml(session.local_blocked ? t("sync.globalBlocked", { count: 1 }) : session.local_pending ? t("sync.onlineSyncing", { count: 1 }) : statusLabel(session.status || "-"))}</span>
               <span>${escapeHtml(t("session.bigBlindShort"))}: ${formatNumber(session.big_blind)}</span>
               <span>${escapeHtml(t("common.players"))}: ${formatNumber(session.player_count)}</span>
               <span>${escapeHtml(t("common.totalBuyIn"))}: ${escapeHtml(formatBuyInSummary(session))}</span>
@@ -126,7 +200,7 @@ export function syncSelect() {
   if (!select) return;
 
   const current = select.value;
-  const activeSessions = state.overviewSessions.filter(
+  const activeSessions = (state.overviewActiveSessions || state.overviewSessions).filter(
     (session) => session.status === "active",
   );
   const latestActiveSession = activeSessions[0] || null;
@@ -138,7 +212,7 @@ export function syncSelect() {
       const id = session.session_id || session.id;
       const chipsOnTable = (Number(session.total_buy_in) || 0) - (Number(session.total_cash_out) || 0);
       const label = t("lobby.sessionOption", {
-        date: formatCompactDateTime(session.created_at),
+        date: formatCompactDateTime(playedStartAt(session)) + (session.local_time_unverified ? " · " + t("session.gameTimeUnverifiedShort") : ""),
         currencySymbol: currencySymbol(session.currency),
         chipRate: formatNumber(session.chip_rate),
         bigBlind: formatNumber(session.big_blind),
@@ -181,7 +255,7 @@ function renderLatestActiveSession(session) {
   }
 
   const chipsOnTable = (Number(session.total_buy_in) || 0) - (Number(session.total_cash_out) || 0);
-  date.textContent = formatLobbyLatestDateTime(session.created_at);
+  date.textContent = formatLobbyLatestDateTime(playedStartAt(session)) + (session.local_time_unverified ? " · " + t("session.gameTimeUnverifiedShort") : "");
   chipRate.textContent = t("session.chipRateValue", {
     currencySymbol: currencySymbol(session.currency),
     chips: formatNumber(session.chip_rate),
@@ -191,7 +265,7 @@ function renderLatestActiveSession(session) {
 }
 
 export function firstActiveSessionId() {
-  const session = state.overviewSessions.find((item) => item.status === "active");
+  const session = (state.overviewActiveSessions || state.overviewSessions).find((item) => item.status === "active");
   return session?.session_id || session?.id || "";
 }
 

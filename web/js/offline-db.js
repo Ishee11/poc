@@ -8,7 +8,7 @@ const STORE_SYNC_STATE = "sync_state";
 const INDEX_OUTBOX_SESSION_SEQUENCE = "by_session_sequence";
 const INDEX_OUTBOX_SESSION_STATUS_SEQUENCE = "by_session_status_sequence";
 
-const COMMAND_KINDS = new Set(["buy_in", "cash_out", "reverse_operation"]);
+const COMMAND_KINDS = new Set(["buy_in", "cash_out", "reverse_operation", "start_session", "create_player", "finish_session"]);
 const COMMAND_STATUSES = new Set(["pending", "sending", "blocked", "conflict"]);
 
 function defaultIndexedDB() {
@@ -38,14 +38,42 @@ function hasOptionalArray(record, key) {
   return record[key] === undefined || Array.isArray(record[key]);
 }
 
+function isQueueTimestamp(value) {
+  return isTimestamp(value) && timestampMilliseconds(value) !== null;
+}
 function isOptionalTimestamp(value) {
-  return value === null || isTimestamp(value);
+  return value === null || isQueueTimestamp(value);
 }
 
 function timestampMilliseconds(value) {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+// The previous database had no owner binding. Read only the number of records,
+// never reveal a player/table or send any of those operations as the current user.
+export async function readLegacyOutboxCount(factory) {
+  try {
+    factory ??= globalThis.indexedDB;
+    if (!factory) return null;
+    if (typeof factory.databases === "function" && !(await factory.databases()).some(x => x.name === LOCAL_DB_NAME))
+      return 0;
+    return await new Promise(resolve => {
+      const req = factory.open(LOCAL_DB_NAME); // No version upgrade; abort creation when absent.
+      req.onupgradeneeded = () => req.transaction.abort();
+      req.onerror = req.onblocked = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_OUTBOX)) { db.close(); resolve(0); return; }
+        try {
+          const count = db.transaction(STORE_OUTBOX, "readonly").objectStore(STORE_OUTBOX).count();
+          count.onsuccess = () => { db.close(); resolve(count.result); };
+          count.onerror = () => { db.close(); resolve(null); };
+        } catch { db.close(); resolve(null); }
+      };
+    });
+  } catch { return null; }
 }
 
 export function isValidSessionSnapshot(snapshot) {
@@ -73,17 +101,90 @@ export function isValidOutboxCommand(command) {
     command.sequence > 0 &&
     COMMAND_KINDS.has(command.kind) &&
     isRecord(command.payload) &&
-    isTimestamp(command.created_at) &&
+    isQueueTimestamp(command.created_at) &&
     COMMAND_STATUSES.has(command.status) &&
     Number.isInteger(command.attempts) &&
     command.attempts >= 0 &&
     hasOwn(command, "last_attempt_at") &&
     isOptionalTimestamp(command.last_attempt_at) &&
+    // Legacy rows need no dispatch_count; an actual sending lease always has
+    // a valid clock stamp. Otherwise a permanently stuck lease can spin.
+    (command.status !== "sending" || command.last_attempt_at !== null) &&
+    (command.dispatch_count === undefined || (Number.isSafeInteger(command.dispatch_count) && command.dispatch_count >= 0)) &&
     hasOwn(command, "next_attempt_at") &&
     isOptionalTimestamp(command.next_attempt_at) &&
     hasOwn(command, "last_error_kind") &&
     (command.last_error_kind === null || typeof command.last_error_kind === "string")
   );
+}
+
+// Do not omit unknown/corrupt outbox rows. They can represent accepted
+// writes whose acknowledgements were lost or newer commands after downgrade.
+// A false empty queue is more dangerous than stopping writes. Preserve the
+// original bytes in IDB and expose only a generic diagnostic, not their data.
+function assertOutboxIntegrity(records) {
+  const invalidCount = Array.isArray(records) ? records.filter(c => !isValidOutboxCommand(c)).length : 1;
+  if (invalidCount > 0) {
+    const error = new Error("Unrecognized or damaged local outbox records; do not clear site data. Use a compatible app version or recover the original queue.");
+    error.code = "outbox_integrity_failed";
+    error.invalidCount = invalidCount;
+    throw error;
+  }
+  return records;
+}
+
+// Legacy clients classified both HTTP 401 and 403 as authorization. Only an
+// expired/unverified account is recoverable by signing in again; a known 403
+// is a definitive table conflict and must not be silently requeued.
+function isBlockedCommand(command) {
+  return command.status === "blocked" || command.status === "conflict";
+}
+function isAuthenticationBlock(command) {
+  return command.status === "blocked" && command.last_error_kind === "authorization" &&
+    command.last_error_details?.status !== 403;
+}
+function blockedKind(command) {
+  return isAuthenticationBlock(command) ? "authorization" : "domain";
+}
+function orderedCommands(commands) {
+  return [...assertOutboxIntegrity(commands)].sort((a,b) => a.sequence - b.sequence);
+}
+function groupCommands(commands) {
+  const groups = new Map();
+  for (const command of orderedCommands(commands)) {
+    if (!groups.has(command.session_id)) groups.set(command.session_id, []);
+    groups.get(command.session_id).push(command);
+  }
+  return groups;
+}
+function queueStatus(sessionId, commands = []) {
+  const head = commands[0] || null;
+  const blocked = commands.find(isBlockedCommand);
+  return {
+    sessionId,
+    pendingCount: commands.filter(c => c.status === "pending" || c.status === "sending").length,
+    blockedCount: commands.filter(isBlockedCommand).length,
+    frozen: Boolean(blocked),
+    headStatus: head?.status || "idle",
+    headKind: head?.kind || null,
+    headRequestId: head?.request_id || null,
+    errorKind: blocked ? blockedKind(blocked) : head?.last_error_kind || null,
+    errorDetails: (blocked || head)?.last_error_details || null,
+    nextAttemptAt: head?.next_attempt_at || null,
+  };
+}
+function requireUnblockedSession(commands, sessionId) {
+  if (commands.some(c => c.session_id === sessionId && isBlockedCommand(c))) {
+    const error = new Error("This table has blocked local commands; review or restore authentication first");
+    error.code = "session_queue_frozen";
+    throw error;
+  }
+}
+function ownsReplayLease(command, expectedDispatchCount, expectedLastAttemptAt) {
+  return isValidOutboxCommand(command) && command.status === "sending" &&
+    Number.isSafeInteger(expectedDispatchCount) && expectedDispatchCount > 0 &&
+    command.dispatch_count === expectedDispatchCount &&
+    command.last_attempt_at === expectedLastAttemptAt;
 }
 
 function isValidSyncStateRecord(record) {
@@ -165,6 +266,10 @@ function applyMigrations(database, transaction, oldVersion, newVersion) {
     key: "schema_version",
     version: newVersion,
     migrated_at: new Date().toISOString(),
+    // Persists across another tab's reopen before an instance mirror exists.
+    // Old V3 databases lack this marker; an independently replaced IDB made
+    // by this release must not look like a pre-hardening upgrade.
+    created_by_hardening: oldVersion === 0,
   });
 }
 
@@ -224,15 +329,29 @@ export function createLocalDatabaseClient({
   let databasePromise = null;
   let database = null;
   let broadcastChannel = null;
+  let suspended = false;
+  let connectionGeneration = 0;
+  const activeTransactions = new Set();
+  const interruptedTransactions = new WeakSet();
+
+  function suspendedError() {
+    const error = new Error("Local database paused for page suspension; retry after returning to the page");
+    error.code = "storage_suspended";
+    return error;
+  }
+  function assertResumed() {
+    if (suspended) throw suspendedError();
+  }
 
   function getBroadcastChannel() {
+    if (suspended) return null;
     if (broadcastChannel || typeof broadcastChannelFactory !== "function") {
       return broadcastChannel;
     }
     try {
       broadcastChannel = new broadcastChannelFactory(`${name}-changes`);
       broadcastChannel.addEventListener?.("message", (event) => {
-        eventTarget.dispatchEvent(createChangeEvent(event.data));
+        eventTarget.dispatchEvent(createChangeEvent({ ...event.data, remote: true }));
       });
     } catch {
       broadcastChannel = null;
@@ -240,14 +359,23 @@ export function createLocalDatabaseClient({
     return broadcastChannel;
   }
 
-  async function open() {
+  async function openConnection() {
+    assertResumed();
     if (!databasePromise) {
-      databasePromise = openDatabase(indexedDBFactory, name, version)
+      const generation = connectionGeneration;
+      const opening = openDatabase(indexedDBFactory, name, version)
         .then((openedDatabase) => {
+          // A pending IDB open can resolve after close/freeze. Never retain
+          // a late handle or allow an old generation to evict a new handle.
+          if (suspended || generation !== connectionGeneration) {
+            openedDatabase.close();
+            throw suspendedError();
+          }
           database = openedDatabase;
           openedDatabase.onversionchange = () => {
             openedDatabase.close();
             if (database === openedDatabase) {
+              connectionGeneration += 1;
               database = null;
               databasePromise = null;
             }
@@ -256,19 +384,43 @@ export function createLocalDatabaseClient({
           return openedDatabase;
         })
         .catch((error) => {
-          databasePromise = null;
+          if (databasePromise === opening) databasePromise = null;
           throw error;
         });
+      databasePromise = opening;
     }
     return databasePromise;
   }
 
+  async function open() {
+    const openedDatabase = await openConnection();
+    // Public initialization must fail closed even when a cached connection
+    // is already open and this is the first integrity check after an upgrade.
+    await runTransaction([STORE_OUTBOX], "readonly", () => true);
+    return openedDatabase;
+  }
+
   async function runTransaction(storeNames, mode, operation) {
-    const openedDatabase = await open();
-    const transaction = openedDatabase.transaction(storeNames, mode);
+    assertResumed();
+    const generation = connectionGeneration;
+    const openedDatabase = await openConnection();
+    if (suspended || generation !== connectionGeneration) throw suspendedError();
+    // Use the entire raw object store, not an index: unknown rows may lack
+    // indexable session/sequence fields. Validate in the *same* transaction
+    // as all reads and writes, including snapshot and identity access.
+    const stores = [...new Set([...storeNames, STORE_OUTBOX])];
+    const transaction = openedDatabase.transaction(stores, mode);
+    activeTransactions.add(transaction);
     const completion = transactionCompletion(transaction);
     try {
-      const result = await operation(transaction);
+      const work = (async () => {
+        const records = assertOutboxIntegrity(await requestResult(transaction.objectStore(STORE_OUTBOX).getAll()));
+        return operation(transaction, records);
+      })();
+      // Some engines/frozen contexts may delay a pending request's callback
+      // after abort. Observe the transaction's abort immediately, without
+      // leaving an abandoned promise or a false durable-success signal.
+      const result = await Promise.race([work, completion.then(() => work)]);
       await completion;
       return result;
     } catch (error) {
@@ -282,7 +434,10 @@ export function createLocalDatabaseClient({
       } catch {
         // Preserve the request or validation error that caused the abort.
       }
+      if (interruptedTransactions.has(transaction)) throw suspendedError();
       throw error;
+    } finally {
+      activeTransactions.delete(transaction);
     }
   }
 
@@ -358,7 +513,7 @@ export function createLocalDatabaseClient({
     return written;
   }
 
-  async function writeProjectedSnapshotWithCommand(snapshot, command, syncStateUpdates) {
+  async function writeProjectedSnapshotWithCommand(snapshot, command, syncStateUpdates, expectedRevision) {
     requireValidSnapshot(snapshot);
     requireValidCommand(command);
     if (snapshot.session_id !== command.session_id) {
@@ -369,9 +524,19 @@ export function createLocalDatabaseClient({
     await runTransaction(
       [STORE_SESSION_SNAPSHOTS, STORE_OUTBOX, STORE_SYNC_STATE],
       "readwrite",
-      async (transaction) => {
-        await requestResult(transaction.objectStore(STORE_SESSION_SNAPSHOTS).put(snapshot));
-        await requestResult(transaction.objectStore(STORE_OUTBOX).put(command));
+      async (transaction, records) => {
+        const snapshots = transaction.objectStore(STORE_SESSION_SNAPSHOTS);
+        const outbox = transaction.objectStore(STORE_OUTBOX);
+        if (expectedRevision !== undefined) {
+          requireUnblockedSession(records, snapshot.session_id);
+          const existing = await requestResult(outbox.get(command.request_id));
+          if (existing) throw new Error("Command already exists; reload current snapshot");
+          const current = await requestResult(snapshots.get(snapshot.session_id));
+          if (!current || current.local_revision !== expectedRevision)
+            throw new Error("Session changed; retry with latest snapshot");
+        }
+        await requestResult(snapshots.put(snapshot));
+        await requestResult(outbox.put(command));
         const syncStateStore = transaction.objectStore(STORE_SYNC_STATE);
         for (const update of updates) {
           await requestResult(syncStateStore.put(update));
@@ -386,6 +551,70 @@ export function createLocalDatabaseClient({
     return { snapshot, command };
   }
 
+  async function writeLocalSessionBatch(snapshot, commands, expectedRevision) {
+    requireValidSnapshot(snapshot);
+    if (!Array.isArray(commands) || !commands.length) throw new TypeError("Commands required");
+    for (const command of commands) {
+      requireValidCommand(command);
+      if (command.session_id !== snapshot.session_id) throw new Error("Session mismatch");
+    }
+    await runTransaction([STORE_SESSION_SNAPSHOTS, STORE_OUTBOX], "readwrite", async (transaction, records) => {
+      const snapshots = transaction.objectStore(STORE_SESSION_SNAPSHOTS);
+      const outbox = transaction.objectStore(STORE_OUTBOX);
+      const current = await requestResult(snapshots.get(snapshot.session_id));
+      if (expectedRevision === null ? Boolean(current) : current?.local_revision !== expectedRevision)
+        throw new Error("Session revision changed");
+      requireUnblockedSession(records, snapshot.session_id);
+      for (const command of commands) {
+        if (await requestResult(outbox.get(command.request_id))) throw new Error("Duplicate local command");
+        await requestResult(outbox.put(command));
+      }
+      await requestResult(snapshots.put(snapshot));
+    });
+    emitChange({ type: "local_projection_committed", sessionId: snapshot.session_id });
+    return snapshot;
+  }
+
+  async function listSessionSnapshots() {
+    return (await runTransaction([STORE_SESSION_SNAPSHOTS], "readonly", tx =>
+      requestResult(tx.objectStore(STORE_SESSION_SNAPSHOTS).getAll()))).filter(isValidSessionSnapshot);
+  }
+
+  async function listPendingLifecycleSnapshots() {
+    return runTransaction([STORE_OUTBOX, STORE_SESSION_SNAPSHOTS], "readonly", async (tx, queued) => {
+      const ids = [...new Set(queued.filter(c => c.kind === "start_session" || c.kind === "finish_session").map(c => c.session_id))];
+      const store = tx.objectStore(STORE_SESSION_SNAPSHOTS);
+      return (await Promise.all(ids.map(id => requestResult(store.get(id))))).filter(isValidSessionSnapshot);
+    });
+  }
+
+  // Read the current projected snapshots and their outbox in one transaction.
+  // Includes clean-looking existing games with pending buy-ins, not only
+  // provisional start/finish games. Never enumerate another account's DB.
+  async function readOutboxSessionJournal() {
+    return runTransaction([STORE_OUTBOX, STORE_SESSION_SNAPSHOTS], "readonly", async (tx, records) => {
+      const groups = groupCommands(records);
+      const snapshots = tx.objectStore(STORE_SESSION_SNAPSHOTS);
+      return Promise.all([...groups].map(async ([sessionId, commands]) => {
+        const snapshot = await requestResult(snapshots.get(sessionId));
+        return { sessionId, snapshot: isValidSessionSnapshot(snapshot) ? snapshot : null, commands };
+      }));
+    });
+  }
+
+  async function listPendingSessionSnapshots() {
+    return (await readOutboxSessionJournal()).map(item => item.snapshot).filter(Boolean);
+  }
+
+  async function listOutboxSessionStatuses() {
+    const commands = await runTransaction([STORE_OUTBOX], "readonly", (_tx, records) => records);
+    return [...groupCommands(commands)].map(([sessionId, pending]) => queueStatus(sessionId, pending));
+  }
+
+  async function readSessionQueueStatus(sessionId) {
+    return queueStatus(sessionId, await listSessionCommands(sessionId));
+  }
+
   async function deleteSessionSnapshot(sessionId) {
     if (!isIdentifier(sessionId)) {
       throw new TypeError("A session id is required");
@@ -396,18 +625,22 @@ export function createLocalDatabaseClient({
     emitChange({ type: "session_snapshot_deleted", sessionId });
   }
 
+  async function deleteCleanSessionSnapshot(sessionId) {
+    if (!isIdentifier(sessionId)) throw new TypeError("A session id is required");
+    const deleted = await runTransaction([STORE_SESSION_SNAPSHOTS, STORE_OUTBOX], "readwrite", async (tx, commands) => {
+      if (commands.some(c => c.session_id === sessionId)) return false;
+      await requestResult(tx.objectStore(STORE_SESSION_SNAPSHOTS).delete(sessionId));
+      return true;
+    });
+    if (deleted) emitChange({ type: "session_snapshot_deleted", sessionId });
+    return deleted;
+  }
+
   async function listSessionCommands(sessionId) {
     if (!isIdentifier(sessionId)) return [];
-    const records = await runTransaction([STORE_OUTBOX], "readonly", (transaction) =>
-      requestResult(
-        transaction
-          .objectStore(STORE_OUTBOX)
-          .index(INDEX_OUTBOX_SESSION_SEQUENCE)
-          .getAll(),
-      ),
-    );
+    const records = await runTransaction([STORE_OUTBOX], "readonly", (_transaction, commands) => commands);
     return records
-      .filter((record) => isValidOutboxCommand(record) && record.session_id === sessionId)
+      .filter((record) => record.session_id === sessionId)
       .sort((left, right) => left.sequence - right.sequence);
   }
 
@@ -418,13 +651,7 @@ export function createLocalDatabaseClient({
 
   async function listSessionProjectionCommands(sessionId, { excludeRequestId = "" } = {}) {
     const commands = await listSessionCommands(sessionId);
-    return commands.filter(
-      (command) =>
-        command.request_id !== excludeRequestId &&
-        (command.kind === "buy_in" ||
-          command.kind === "cash_out" ||
-          command.kind === "reverse_operation"),
-    );
+    return commands.filter(command => command.request_id !== excludeRequestId);
   }
 
   async function readReverseTargetContext(sessionId) {
@@ -432,11 +659,8 @@ export function createLocalDatabaseClient({
     return runTransaction(
       [STORE_SESSION_SNAPSHOTS, STORE_OUTBOX],
       "readonly",
-      async (transaction) => {
-        const [snapshot, commands] = await Promise.all([
-          requestResult(transaction.objectStore(STORE_SESSION_SNAPSHOTS).get(sessionId)),
-          requestResult(transaction.objectStore(STORE_OUTBOX).getAll()),
-        ]);
+      async (transaction, commands) => {
+        const snapshot = await requestResult(transaction.objectStore(STORE_SESSION_SNAPSHOTS).get(sessionId));
         return {
           snapshot: isValidSessionSnapshot(snapshot) ? snapshot : null,
           commands: commands
@@ -464,14 +688,13 @@ export function createLocalDatabaseClient({
     const cancelled = await runTransaction(
       [STORE_SESSION_SNAPSHOTS, STORE_OUTBOX, STORE_SYNC_STATE],
       "readwrite",
-      async (transaction) => {
+      async (transaction, commands) => {
         const snapshots = transaction.objectStore(STORE_SESSION_SNAPSHOTS);
         const outbox = transaction.objectStore(STORE_OUTBOX);
         const syncState = transaction.objectStore(STORE_SYNC_STATE);
-        const [currentSnapshot, command, commands] = await Promise.all([
+        const [currentSnapshot, command] = await Promise.all([
           requestResult(snapshots.get(sessionId)),
           requestResult(outbox.get(requestId)),
-          requestResult(outbox.getAll()),
         ]);
         if (
           !isValidSessionSnapshot(currentSnapshot) ||
@@ -481,6 +704,11 @@ export function createLocalDatabaseClient({
           command.status !== "pending" ||
           command.attempts !== 0 ||
           command.last_attempt_at !== null ||
+          (command.dispatch_count !== undefined && command.dispatch_count !== 0) ||
+          // Removing an earlier buy-in can invalidate a later cash-out even
+          // when aggregate chips remain nonnegative. Preserve every dependent
+          // command; undo the later commands first.
+          commands.some(item => item.session_id === sessionId && item.sequence > command.sequence) ||
           snapshot.local_revision !== expectedLocalRevision + 1 ||
           !currentSnapshot.operations.some(
             (operation) => operation.id === command.provisional_operation_id,
@@ -535,11 +763,11 @@ export function createLocalDatabaseClient({
     const written = await runTransaction(
       [STORE_SESSION_SNAPSHOTS, STORE_OUTBOX, STORE_SYNC_STATE],
       "readwrite",
-      async (transaction) => {
+      async (transaction, commands) => {
         const snapshots = transaction.objectStore(STORE_SESSION_SNAPSHOTS);
         const outbox = transaction.objectStore(STORE_OUTBOX);
         const currentSnapshot = await requestResult(snapshots.get(command.session_id));
-        const commands = await requestResult(outbox.getAll());
+        requireUnblockedSession(commands, command.session_id);
         if (
           !isValidSessionSnapshot(currentSnapshot) ||
           currentSnapshot.local_revision !== expectedLocalRevision ||
@@ -598,16 +826,17 @@ export function createLocalDatabaseClient({
     now = new Date().toISOString(),
     leaseTimeoutMs,
     allowEarlyRetry = false,
+    excludedRequestIds = [],
   }) {
+    const excluded = new Set(excludedRequestIds);
     const nowMs = timestampMilliseconds(now);
     if (nowMs === null) throw new TypeError("A valid replay timestamp is required");
     if (!Number.isFinite(leaseTimeoutMs) || leaseTimeoutMs <= 0) {
       throw new TypeError("leaseTimeoutMs must be a positive finite number");
     }
 
-    const result = await runTransaction([STORE_OUTBOX], "readwrite", async (transaction) => {
+    const result = await runTransaction([STORE_OUTBOX], "readwrite", async (transaction, records) => {
       const store = transaction.objectStore(STORE_OUTBOX);
-      const records = (await requestResult(store.getAll())).filter(isValidOutboxCommand);
       const sessions = new Map();
 
       for (const record of records) {
@@ -629,24 +858,39 @@ export function createLocalDatabaseClient({
       const candidates = [];
       let nextAttemptAt = null;
       let blockedErrorKind = null;
+      const considerWake = at => {
+        if (Number.isFinite(at)) nextAttemptAt = nextAttemptAt === null ? at : Math.min(nextAttemptAt, at);
+      };
+      // A real account-authentication failure pauses this account's sends
+      // until the UI verifies the identity and releases those commands.
+      // Known 403s only affect their own session.
+      if (records.some(isAuthenticationBlock)) {
+        return { command: null, nextAttemptAt: null, blockedErrorKind: "authorization" };
+      }
       for (const sessionCommands of sessions.values()) {
         sessionCommands.sort((left, right) => left.sequence - right.sequence);
         const command = sessionCommands[0];
-        if (command.status === "blocked" || command.status === "conflict") {
-          blockedErrorKind ||= command.last_error_kind;
+        if (isBlockedCommand(command)) {
+          blockedErrorKind ||= blockedKind(command);
           continue;
+        }
+        if (command.status === "sending") {
+          // A tab may have crashed after claiming this command. A new tab
+          // must wake when the lease expires even if the network never changes.
+          const until = timestampMilliseconds(command.last_attempt_at) + leaseTimeoutMs;
+          considerWake(until);
         }
         if (command.status !== "pending") continue;
 
         const commandNextAttemptMs = timestampMilliseconds(command.next_attempt_at);
-        if (
-          !allowEarlyRetry &&
-          commandNextAttemptMs !== null &&
-          commandNextAttemptMs > nowMs
-        ) {
-          if (nextAttemptAt === null || commandNextAttemptMs < nextAttemptAt) {
-            nextAttemptAt = commandNextAttemptMs;
-          }
+        if (excluded.has(command.request_id)) {
+          // A send just failed in this replay pass. Do not retry immediately
+          // merely because the pass was requested with allowEarlyRetry.
+          considerWake(commandNextAttemptMs ?? nowMs);
+          continue;
+        }
+        if (!allowEarlyRetry && commandNextAttemptMs !== null && commandNextAttemptMs > nowMs) {
+          considerWake(commandNextAttemptMs);
           continue;
         }
         candidates.push(command);
@@ -667,6 +911,8 @@ export function createLocalDatabaseClient({
       }
       const claimed = {
         ...selected,
+        dispatch_count: Number.isSafeInteger(selected.dispatch_count) ? selected.dispatch_count + 1
+          : (selected.last_attempt_at == null ? 1 : 2),
         status: "sending",
         last_attempt_at: now,
       };
@@ -686,6 +932,8 @@ export function createLocalDatabaseClient({
 
   async function retryOutboxCommand({
     requestId,
+    expectedDispatchCount,
+    expectedLastAttemptAt,
     attempts,
     lastAttemptAt,
     nextAttemptAt,
@@ -698,7 +946,7 @@ export function createLocalDatabaseClient({
     const updated = await runTransaction([STORE_OUTBOX], "readwrite", async (transaction) => {
       const store = transaction.objectStore(STORE_OUTBOX);
       const command = await requestResult(store.get(requestId));
-      if (!isValidOutboxCommand(command)) return null;
+      if (!ownsReplayLease(command, expectedDispatchCount, expectedLastAttemptAt)) return null;
       const next = {
         ...command,
         status: "pending",
@@ -724,6 +972,8 @@ export function createLocalDatabaseClient({
 
   async function blockOutboxCommand({
     requestId,
+    expectedDispatchCount,
+    expectedLastAttemptAt,
     attempts,
     lastAttemptAt,
     errorKind,
@@ -736,7 +986,7 @@ export function createLocalDatabaseClient({
     const updated = await runTransaction([STORE_OUTBOX], "readwrite", async (transaction) => {
       const store = transaction.objectStore(STORE_OUTBOX);
       const command = await requestResult(store.get(requestId));
-      if (!isValidOutboxCommand(command)) return null;
+      if (!ownsReplayLease(command, expectedDispatchCount, expectedLastAttemptAt)) return null;
       const next = {
         ...command,
         status: conflict ? "conflict" : "blocked",
@@ -779,14 +1029,13 @@ export function createLocalDatabaseClient({
     const reconciled = await runTransaction(
       [STORE_SESSION_SNAPSHOTS, STORE_OUTBOX, STORE_SYNC_STATE],
       "readwrite",
-      async (transaction) => {
+      async (transaction, commands) => {
         const snapshots = transaction.objectStore(STORE_SESSION_SNAPSHOTS);
         const outbox = transaction.objectStore(STORE_OUTBOX);
         const syncState = transaction.objectStore(STORE_SYNC_STATE);
-        const [currentSnapshot, command, commands] = await Promise.all([
+        const [currentSnapshot, command] = await Promise.all([
           requestResult(snapshots.get(sessionId)),
           requestResult(outbox.get(requestId)),
-          requestResult(outbox.getAll()),
         ]);
         if (
           !isValidSessionSnapshot(currentSnapshot) ||
@@ -838,12 +1087,9 @@ export function createLocalDatabaseClient({
   async function countPendingAndBlockedCommands(sessionId) {
     const records = isIdentifier(sessionId)
       ? await listSessionCommands(sessionId)
-      : await runTransaction([STORE_OUTBOX], "readonly", (transaction) =>
-          requestResult(transaction.objectStore(STORE_OUTBOX).getAll()),
-        );
+      : await runTransaction([STORE_OUTBOX], "readonly", (_transaction, records) => records);
     return records.reduce(
       (counts, command) => {
-        if (!isValidOutboxCommand(command)) return counts;
         if (command.status === "pending" || command.status === "sending") {
           counts.pending += 1;
         }
@@ -856,36 +1102,34 @@ export function createLocalDatabaseClient({
     );
   }
 
-  async function readReplayDiagnostics() {
-    const records = await runTransaction([STORE_OUTBOX], "readonly", (transaction) =>
-      requestResult(transaction.objectStore(STORE_OUTBOX).getAll()),
-    );
+  async function readReplayDiagnostics(sessionId) {
+    const records = await runTransaction([STORE_OUTBOX], "readonly", (_transaction, commands) => commands);
     const blocked = records
       .filter(
         (command) =>
-          isValidOutboxCommand(command) &&
-          (command.status === "blocked" || command.status === "conflict"),
+          isValidOutboxCommand(command) && isBlockedCommand(command) &&
+          (!isIdentifier(sessionId) || command.session_id === sessionId),
       )
-      .sort((left, right) => left.sequence - right.sequence)[0];
+      // Report an actual login blocker first; otherwise return per-table
+      // conflict details without mixing the scopes.
+      .sort((left, right) => Number(isAuthenticationBlock(right)) - Number(isAuthenticationBlock(left)) ||
+        left.sequence - right.sequence)[0];
     return blocked
       ? {
           requestId: blocked.request_id,
           sessionId: blocked.session_id,
-          errorKind: blocked.last_error_kind,
+          errorKind: blockedKind(blocked),
           errorDetails: blocked.last_error_details || null,
         }
       : null;
   }
 
   async function releaseAuthorizationBlockedCommands() {
-    const released = await runTransaction([STORE_OUTBOX], "readwrite", async (transaction) => {
+    const released = await runTransaction([STORE_OUTBOX], "readwrite", async (transaction, commands) => {
       const store = transaction.objectStore(STORE_OUTBOX);
-      const commands = await requestResult(store.getAll());
       const blocked = commands.filter(
         (command) =>
-          isValidOutboxCommand(command) &&
-          command.status === "blocked" &&
-          command.last_error_kind === "authorization",
+          isValidOutboxCommand(command) && isAuthenticationBlock(command),
       );
       await Promise.all(
         blocked.map((command) =>
@@ -904,12 +1148,61 @@ export function createLocalDatabaseClient({
     return released;
   }
 
+  // The account-scoped DB instance identity is immutable. The app mirrors
+  // it outside IDB, so independent eviction cannot masquerade as an empty
+  // previously initialized queue. Never replace an existing identity.
+  function instanceIdentity(record) {
+    if (record === undefined || record === null) return null;
+    if (!isIdentifier(record.value)) {
+      const error = new Error("Stored local database identity is invalid");
+      error.code = "storage_instance_corrupt";
+      throw error;
+    }
+    return record.value;
+  }
+  async function wasCreatedOnOpen() {
+    // True for a newly-created DB of this release, even if a second tab
+    // opened it after the first tab's upgrade. Call before initializing the
+    // instance ID; existing mirrored DBs need no first-install inference.
+    return runTransaction([STORE_SYNC_STATE], "readonly", async tx =>
+      (await requestResult(tx.objectStore(STORE_SYNC_STATE).get("schema_version")))?.created_by_hardening === true);
+  }
+  async function readStorageInstanceId() {
+    return runTransaction([STORE_SYNC_STATE], "readonly", async tx =>
+      instanceIdentity(await requestResult(tx.objectStore(STORE_SYNC_STATE).get("storage_instance_id"))));
+  }
+  async function ensureStorageInstanceId(proposedId) {
+    if (!isIdentifier(proposedId)) throw new TypeError("Storage instance identity is required");
+    return runTransaction([STORE_SYNC_STATE], "readwrite", async tx => {
+      const store = tx.objectStore(STORE_SYNC_STATE);
+      const key = "storage_instance_id";
+      const existing = instanceIdentity(await requestResult(store.get(key)));
+      if (existing !== null) return existing;
+      await requestResult(store.put({key, value:proposedId}));
+      return proposedId;
+    });
+  }
+
+  // A read-only reopen does not prove that the browser permits writes after
+  // a quota/IDB failure. Probe a small atomic round-trip without touching the
+  // ledger or outbox; successful probing is not a storage-capacity guarantee.
+  async function probeStorageWritable() {
+    return runTransaction([STORE_SYNC_STATE], "readwrite", async tx => {
+      const store = tx.objectStore(STORE_SYNC_STATE);
+      const key = "storage_write_probe";
+      await requestResult(store.put({key, at:new Date().toISOString(), value:"poker".repeat(1024)}));
+      await requestResult(store.delete(key));
+      return true;
+    });
+  }
+
   function subscribeLocalRuntimeChanges(listener) {
     eventTarget.addEventListener(LOCAL_RUNTIME_CHANGE_EVENT, listener);
     return () => eventTarget.removeEventListener(LOCAL_RUNTIME_CHANGE_EVENT, listener);
   }
 
-  function close() {
+  function closeConnection() {
+    connectionGeneration += 1;
     database?.close();
     database = null;
     databasePromise = null;
@@ -917,14 +1210,52 @@ export function createLocalDatabaseClient({
     broadcastChannel = null;
   }
 
+  function abortActiveTransactions() {
+    for (const transaction of activeTransactions) {
+      try {
+        transaction.abort();
+        // Abort succeeds only before commit. A completed transaction whose
+        // success event is still queued remains committed and must not be
+        // reported as failed on resume.
+        interruptedTransactions.add(transaction);
+      } catch { /* an already committed/aborted transaction has no lock */ }
+    }
+  }
+
+  // IndexedDB holds store locks until callbacks complete. A browser can
+  // indefinitely freeze the JS context after receiving a network ACK; a
+  // durable queue on another tab would then be unable to reconcile. Abort
+  // in-flight transactions and close the handle synchronously before that
+  // suspension. EventTarget subscriptions survive reopening the channel.
+  function suspend() {
+    if (suspended) return;
+    suspended = true;
+    abortActiveTransactions();
+    closeConnection();
+  }
+  function resume() { suspended = false; }
+  function close() {
+    abortActiveTransactions();
+    closeConnection();
+  }
+
   return Object.freeze({
+    resolveReviewedConflict: async (operation, sessionId) => {
+      const result = await runTransaction([STORE_SESSION_SNAPSHOTS,STORE_OUTBOX,STORE_SYNC_STATE], "readwrite", operation);
+      if (result) emitChange({ type: "reviewed_conflict_resolved", sessionId });
+      return result;
+    },
     open,
     close,
+    suspend,
+    resume,
     readSessionSnapshot,
     writeServerSnapshot,
     writeServerSnapshotIfRevision,
     writeProjectedSnapshotWithCommand,
-    deleteSessionSnapshot,
+    writeLocalSessionBatch, listSessionSnapshots, listPendingLifecycleSnapshots,
+    listPendingSessionSnapshots, readOutboxSessionJournal, listOutboxSessionStatuses, readSessionQueueStatus,
+    deleteSessionSnapshot, deleteCleanSessionSnapshot,
     listPendingCommands,
     listSessionProjectionCommands,
     readReverseTargetContext,
@@ -938,6 +1269,7 @@ export function createLocalDatabaseClient({
     countPendingAndBlockedCommands,
     readReplayDiagnostics,
     releaseAuthorizationBlockedCommands,
+    probeStorageWritable, readStorageInstanceId, ensureStorageInstanceId, wasCreatedOnOpen,
     subscribeLocalRuntimeChanges,
   });
 }

@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/ishee11/poc/internal/entity"
@@ -14,7 +15,7 @@ type FinishSessionUseCase struct {
 	sessionWriter   SessionWriter
 	txManager       TxManager
 	idempotencyRepo IdempotencyRepository
-	outboxWriter    OutboxWriter
+	outboxWriter    FinishEventStore
 }
 
 func NewFinishSessionUseCase(
@@ -23,7 +24,7 @@ func NewFinishSessionUseCase(
 	sessionWriter SessionWriter,
 	txManager TxManager,
 	idempotencyRepo IdempotencyRepository,
-	outboxWriter OutboxWriter,
+	outboxWriter FinishEventStore,
 ) *FinishSessionUseCase {
 	return &FinishSessionUseCase{
 		projection:      projection,
@@ -37,9 +38,32 @@ func NewFinishSessionUseCase(
 
 func (uc *FinishSessionUseCase) Execute(ctx context.Context, cmd command.FinishSessionCommand) error {
 	return uc.txManager.RunInTx(ctx, func(tx Tx) error {
-		return Idempotent(tx, uc.idempotencyRepo, cmd.RequestID, func() error {
-			return uc.execute(tx, cmd)
-		})
+		if cmd.RequestID == "" {
+			return entity.ErrInvalidRequestID
+		}
+		if err := uc.idempotencyRepo.Save(tx, cmd.RequestID); err != nil {
+			if !errors.Is(err, entity.ErrDuplicateRequest) {
+				return err
+			}
+			// A duplicate key alone cannot prove this session was (and still is)
+			// closed by this particular request. Reopening deletes its event.
+			ok, err := uc.outboxWriter.MatchesFinishedSession(tx, cmd.SessionID, cmd.RequestID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return entity.ErrIdempotencyPayloadMismatch
+			}
+			session, err := uc.sessionLocker.FindByIDForUpdate(tx, cmd.SessionID)
+			if err != nil {
+				return err
+			}
+			if !compatibleOccurredAt(session.FinishedOccurredAt(), cmd.OccurredAt) {
+				return entity.ErrIdempotencyPayloadMismatch
+			}
+			return nil
+		}
+		return uc.execute(tx, cmd)
 	})
 }
 
@@ -69,10 +93,16 @@ func (uc *FinishSessionUseCase) execute(tx Tx, cmd command.FinishSessionCommand)
 	}
 
 	finishedAt := time.Now()
+	occurred := acceptedOccurredAt(cmd.OccurredAt, finishedAt)
+	// Do not paint a negative game duration if the device clock changed.
+	if start := session.StartedOccurredAt(); start != nil && occurred != nil && occurred.Before(*start) {
+		occurred = nil
+	}
 	if err := session.Finish(finishedAt); err != nil {
 		return err
 	}
 
+	session.SetFinishedOccurredAt(occurred)
 	if err := uc.sessionWriter.Save(tx, session); err != nil {
 		return err
 	}

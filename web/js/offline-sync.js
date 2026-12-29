@@ -1,3 +1,4 @@
+import { replayOccurredAt } from "./game-time.js";
 import {
   ERROR_KINDS,
   RETRY_ACTIONS,
@@ -44,6 +45,18 @@ export function validatePersistedSessionCommand(command) {
   if (command?.status !== "sending") {
     throw new TypeError("Command is not leased for sending");
   }
+  const payload = command.payload;
+  if (command.kind === "start_session" || command.kind === "create_player" || command.kind === "finish_session") {
+    if (!payload || payload.request_id !== command.request_id) throw new TypeError("Invalid metadata command");
+    if (command.kind === "start_session" && (payload.client_id !== command.session_id ||
+        !Number.isSafeInteger(payload.chip_rate) || payload.chip_rate <= 0 ||
+        !Number.isSafeInteger(payload.big_blind) || payload.big_blind <= 0 ||
+        !["RUB", "USD"].includes(payload.currency))) throw new TypeError("Invalid session start");
+    if (command.kind === "create_player" && (typeof payload.client_id !== "string" ||
+        typeof payload.name !== "string" || !payload.name.trim())) throw new TypeError("Invalid player creation");
+    if (command.kind === "finish_session" && payload.session_id !== command.session_id) throw new TypeError("Invalid finish");
+    return { requestId: command.request_id, payload };
+  }
   const input = command.kind === "reverse_operation"
     ? {
         operationId: command.payload?.target_operation_id,
@@ -72,6 +85,28 @@ export function validatePersistedSessionCommand(command) {
     throw new TypeError("Persisted command payload does not match its identity");
   }
   return serialized;
+}
+
+// Replay uses only the durable command identity, never values from the current form.
+export function sendPersistedCommand(command, expectedAccount, api, { timestampVersion = 0 } = {}) {
+  const requestId = command.request_id, sessionId = command.session_id;
+  const payload = command.payload;
+  const identity = { expectedAccount, requestId, offlineV1: true };
+  // Stable UTC capture recorded before any send; never use the retry time.
+  // Timestamp metadata is independent from the business fingerprint.
+  const occurredAt = timestampVersion === 1 ? replayOccurredAt(command.created_at) : undefined;
+  switch (command.kind) {
+    case "start_session": return api.startSession({ ...identity, occurredAt, sessionId, chipRate: payload.chip_rate,
+      bigBlind: payload.big_blind, currency: payload.currency });
+    case "create_player": return api.createPlayer(payload.name, { ...identity, playerId: payload.client_id });
+    case "finish_session": return api.finishSession({ ...identity, occurredAt, sessionId });
+    case "buy_in": case "cash_out": {
+      const send = command.kind === "buy_in" ? api.buyIn : api.cashOut;
+      return send({ ...identity, occurredAt, sessionId, playerId: payload.player_id, chips: payload.chips });
+    }
+    case "reverse_operation": return api.reverseOperation({ ...identity, occurredAt, sessionId, operationId: payload.target_operation_id });
+    default: throw new TypeError("Unsupported replay command");
+  }
 }
 
 export function computeReplayBackoffMs(
@@ -131,9 +166,10 @@ export function createOutboxReplay({
   }
 
   async function publishStatus(status) {
-    const [counts, diagnostics] = await Promise.all([
+    const [counts, diagnostics, sessionStatuses] = await Promise.all([
       store.countPendingAndBlockedCommands(),
       store.readReplayDiagnostics?.() || null,
+      store.listOutboxSessionStatuses?.() || [],
     ]);
     onStatus({
       status,
@@ -141,13 +177,14 @@ export function createOutboxReplay({
       blockedCount: counts.blocked,
       lastSuccessfulReplayAt,
       errorDetails: diagnostics?.errorDetails || null,
+      sessionStatuses,
     });
   }
 
   function scheduleRetry(nextAttemptAt) {
     clearRetryTimer();
     if (disposed || !isActive() || !Number.isFinite(nextAttemptAt)) return;
-    const delay = Math.max(0, nextAttemptAt - timestampMilliseconds(now()));
+    const delay = Math.max(1, nextAttemptAt - timestampMilliseconds(now()));
     retryTimer = setTimeoutImpl(() => {
       retryTimer = null;
       void requestReplay();
@@ -163,41 +200,54 @@ export function createOutboxReplay({
       random,
     });
     const nextAttemptAt = timestampMilliseconds(attemptedAt) + delay;
-    await store.retryOutboxCommand({
+    const updated = await store.retryOutboxCommand({
       requestId: command.request_id,
+      expectedDispatchCount: command.dispatch_count,
+      expectedLastAttemptAt: command.last_attempt_at,
       attempts,
       lastAttemptAt: attemptedAt,
       nextAttemptAt: new Date(nextAttemptAt).toISOString(),
       errorKind,
       errorDetails: serverErrorDetails(result),
     });
-    await publishStatus(REPLAY_STATUSES.WAITING);
-    scheduleRetry(nextAttemptAt);
+    // A newer tab may have claimed or even reconciled the request. An old
+    // failure must not change its lease or publish an invented block.
+    if (updated !== null && updated !== false) await publishStatus(REPLAY_STATUSES.WAITING);
   }
 
   async function blockCommand(command, result, action, errorKind = result?.errorKind) {
-    await store.blockOutboxCommand({
+    const updated = await store.blockOutboxCommand({
       requestId: command.request_id,
+      expectedDispatchCount: command.dispatch_count,
+      expectedLastAttemptAt: command.last_attempt_at,
       attempts: command.attempts + 1,
       lastAttemptAt: timestampISO(now()),
       errorKind,
       errorDetails: serverErrorDetails(result),
       conflict: action === RETRY_ACTIONS.BLOCK_DOMAIN,
     });
+    if (updated === null || updated === false) return false;
     await publishStatus(
       action === RETRY_ACTIONS.BLOCK_AUTHORIZATION
         ? REPLAY_STATUSES.AUTHORIZATION_BLOCKED
         : REPLAY_STATUSES.DOMAIN_BLOCKED,
     );
+    return true;
   }
 
   async function runReplayLoop(allowEarlyRetry) {
     clearRetryTimer();
+    // One bad session must not stall independent games. Retry failures also
+    // yield to other sessions; the store computes the nearest wake across all
+    // eligible heads. Exclusions prevent tight looping with allowEarlyRetry.
+    const excluded = new Set();
     while (!disposed) {
+      if (!isActive()) return;
       const claim = await store.claimNextReplayCommand({
         now: timestampISO(now()),
         leaseTimeoutMs,
         allowEarlyRetry,
+        excludedRequestIds: [...excluded],
       });
       if (!claim.command) {
         if (claim.blockedErrorKind === ERROR_KINDS.AUTHORIZATION) {
@@ -225,7 +275,8 @@ export function createOutboxReplay({
           RETRY_ACTIONS.BLOCK_DOMAIN,
           ERROR_KINDS.DOMAIN,
         );
-        return;
+        excluded.add(command.request_id);
+        continue;
       }
 
       let result;
@@ -240,14 +291,20 @@ export function createOutboxReplay({
           text: String(error),
         };
       }
-      const action = retryPolicy(result.errorKind, result.status);
+      // HTTP 403 is an authenticated but forbidden table action, unlike
+      // account-wide 401. Keep older/custom transports safe too.
+      const action = result.status === 403 ? RETRY_ACTIONS.BLOCK_DOMAIN : retryPolicy(result.errorKind, result.status);
       if (action === RETRY_ACTIONS.RETRY) {
         await retryCommand(command, result);
-        return;
+        excluded.add(command.request_id);
+        continue;
       }
       if (action !== RETRY_ACTIONS.ACCEPTED) {
-        await blockCommand(command, result, action);
-        return;
+        const blocked = await blockCommand(command, result, action,
+          action === RETRY_ACTIONS.BLOCK_DOMAIN ? ERROR_KINDS.DOMAIN : ERROR_KINDS.AUTHORIZATION);
+        if (blocked && action === RETRY_ACTIONS.BLOCK_AUTHORIZATION) return;
+        excluded.add(command.request_id);
+        continue;
       }
 
       try {
@@ -259,7 +316,8 @@ export function createOutboxReplay({
           { status: 0, body: { code: "reconciliation_failed", message: error.message } },
           ERROR_KINDS.INVALID_RESPONSE,
         );
-        return;
+        excluded.add(command.request_id);
+        continue;
       }
       lastSuccessfulReplayAt = timestampISO(now());
     }

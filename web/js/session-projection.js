@@ -1,8 +1,10 @@
+import { validGameTime } from "./game-time.js";
 const LOCAL_COMMAND_KINDS = new Set(["buy_in", "cash_out"]);
 export const SESSION_REPLAY_REQUEST_EVENT = "poker-session-replay-request";
 
 export const REVERSE_TARGET_KINDS = Object.freeze({
   PENDING_UNSENT: "pending_unsent",
+  DEPENDENT_COMMANDS: "dependent_commands",
   POSSIBLY_SENT: "possibly_sent",
   SERVER_CONFIRMED: "server_confirmed",
   ALREADY_REVERSED: "already_reversed",
@@ -358,6 +360,11 @@ export function reconcileSessionOperationAcknowledgement(snapshot, command, ackn
       chips: Number(ack.chips),
       created_at: createdAt,
     };
+    // Only the server can confirm that this event time was accepted. Never
+    // promote a provisional timestamp into confirmed data on old servers.
+    const occurredAt = validGameTime(ack.occurred_at);
+    if (occurredAt) persisted.occurred_at = occurredAt;
+    else delete persisted.occurred_at;
     delete persisted.sync_status;
     delete persisted.sequence;
     return persisted;
@@ -538,7 +545,12 @@ export function classifyReverseTarget(snapshot, commands, operationId) {
     const neverSent =
       originalCommand.status === "pending" &&
       originalCommand.attempts === 0 &&
-      originalCommand.last_attempt_at === null;
+      originalCommand.last_attempt_at === null &&
+      (originalCommand.dispatch_count === undefined || originalCommand.dispatch_count === 0);
+    if (neverSent && commands.some(command => command.session_id === originalCommand.session_id &&
+        command.sequence > originalCommand.sequence)) {
+      return { kind: REVERSE_TARGET_KINDS.DEPENDENT_COMMANDS, operation, command: originalCommand };
+    }
     const unknownOutcomeKinds = new Set([
       "offline",
       "timeout",
@@ -590,7 +602,11 @@ export async function commitProjectedSessionCommand({
 }) {
   const nextSnapshot = projectSessionCommand(snapshot, projectionCommand);
   await persist(nextSnapshot, outboxCommand);
-  onCommitted?.(nextSnapshot, outboxCommand);
-  requestReplay?.(outboxCommand);
+  // Commit is durable. A rendering or notification failure must never
+  // be mistaken for a failed write and cause a second server operation.
+  try { onCommitted?.(nextSnapshot, outboxCommand); }
+  catch (error) { console.error("Committed local operation could not render", error); }
+  try { requestReplay?.(outboxCommand); }
+  catch (error) { console.error("Committed local operation awaits replay", error); }
   return { snapshot: nextSnapshot, command: outboxCommand };
 }

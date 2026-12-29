@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/ishee11/poc/internal/entity"
+	"github.com/ishee11/poc/internal/entity/valueobject"
 	"github.com/ishee11/poc/internal/usecase"
 )
 
@@ -48,6 +49,12 @@ func mapError(err error) apiError {
 	}
 
 	switch {
+	case errors.Is(err, entity.ErrHistoryChanged):
+		return apiError{status: http.StatusConflict, code: "history_changed"}
+	case errors.Is(err, entity.ErrInvalidHistoryPagination):
+		return apiError{status: http.StatusBadRequest, code: "invalid_history_pagination"}
+	case errors.Is(err, entity.ErrInvalidCurrency):
+		return apiError{status: http.StatusBadRequest, code: "invalid_currency"}
 	case errors.Is(err, entity.ErrSessionNotFound):
 		return apiError{status: http.StatusNotFound, code: "session_not_found"}
 
@@ -72,7 +79,7 @@ func mapError(err error) apiError {
 	case errors.Is(err, entity.ErrInvalidRequestID):
 		return apiError{status: http.StatusBadRequest, code: "invalid_request_id"}
 
-	case errors.Is(err, entity.ErrInvalidChips):
+	case errors.Is(err, entity.ErrInvalidChips), errors.Is(err, valueobject.ErrInvalidChips):
 		return apiError{status: http.StatusBadRequest, code: "invalid_chips"}
 
 	case errors.Is(err, entity.ErrInvalidChipAmount):

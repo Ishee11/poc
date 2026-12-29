@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -165,7 +166,7 @@ func (r *ProjectionRepository) ListBySession(
 	ctx := context.Background()
 
 	rows, err := tx.Query(ctx, `
-		SELECT id, session_id, type, player_id, chips, created_at, reference_id, request_id
+		SELECT id, session_id, type, player_id, chips, created_at, reference_id, request_id, occurred_at
 		FROM operations
 		WHERE session_id = $1
 		ORDER BY created_at DESC, id DESC
@@ -187,4 +188,21 @@ func (r *ProjectionRepository) ListBySession(
 	}
 
 	return result, nil
+}
+
+// HistoryRevision scans only this session's rows, using a constant-memory
+// aggregate. Including all immutable ledger identities/values also detects
+// admin deletions or edits without adding any locks/triggers/write contention.
+// This is an opaque consistency token, not a security/authentication credential.
+func (r *ProjectionRepository) HistoryRevision(tx usecase.Tx, sessionID entity.SessionID) (int64, string, error) {
+	var total, fingerprint int64
+	err := tx.QueryRow(context.Background(), `
+      SELECT COUNT(*), COALESCE(bit_xor(hashtextextended(
+        jsonb_build_array(id, request_id, session_id, player_id, type, chips, reference_id, created_at, occurred_at)::text, 0)),0)
+      FROM operations WHERE session_id=$1
+    `, sessionID).Scan(&total, &fingerprint)
+	if err != nil {
+		return 0, "", err
+	}
+	return total, fmt.Sprintf("%d:%016x", total, uint64(fingerprint)), nil
 }

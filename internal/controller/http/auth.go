@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -26,11 +27,18 @@ func (h *AuthHandler) Config(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	version := 0
+	if h.cookie.Enabled {
+		version = 1
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, AuthConfigResponse{
-		Enabled:            h.cookie.Enabled,
-		OpenRegistration:   true,
-		TelegramEnabled:    h.telegramAuthUC != nil && h.telegramAuthUC.Enabled(),
-		TelegramBotEnabled: h.telegramChallengeUC != nil && h.telegramChallengeUC.Enabled(),
+		OfflineFirstVersion:     version,
+		OfflineTimestampVersion: version,
+		Enabled:                 h.cookie.Enabled,
+		OpenRegistration:        true,
+		TelegramEnabled:         h.telegramAuthUC != nil && h.telegramAuthUC.Enabled(),
+		TelegramBotEnabled:      h.telegramChallengeUC != nil && h.telegramChallengeUC.Enabled(),
 		TelegramBotUsername: func() string {
 			if h.telegramChallengeUC == nil {
 				return ""
@@ -533,4 +541,56 @@ func clientIP(r *http.Request) string {
 		return forwardedFor
 	}
 	return r.RemoteAddr
+}
+
+type replayIdentityKey struct{}
+
+type verifiedReplayIdentity struct {
+	auth      *usecase.AuthService
+	token     string
+	principal *usecase.AuthPrincipal
+}
+
+// Only the account-binding middleware sets this private request-scoped value.
+// Reusing that exact verification avoids an extra DB roundtrip on every API read.
+func apiPrincipal(r *http.Request, auth *usecase.AuthService, token string) (*usecase.AuthPrincipal, error) {
+	if v, ok := r.Context().Value(replayIdentityKey{}).(verifiedReplayIdentity); ok && v.auth == auth && v.token == token && v.principal != nil {
+		return v.principal, nil
+	}
+	return auth.CurrentUser(r.Context(), token)
+}
+
+// expectedAccountMiddleware binds cached reads/replayed writes to the
+// intended account even if another tab changed the shared session cookie.
+// It is an additional check, never a replacement for authorization.
+func (h *AuthHandler) expectedAccountMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		expected := r.Header.Get("X-Poker-Account")
+		if expected == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// With auth disabled, there is no authenticated identity to bind
+		// locally cached responses or pending writes to. Never degrade to admin.
+		if !h.cookie.Enabled {
+			writeError(w, r, entity.ErrUnauthorized)
+			return
+		}
+		token := h.sessionToken(r)
+		principal, err := h.authUC.CurrentUser(r.Context(), token)
+		if expected == "guest" && errors.Is(err, entity.ErrUnauthorized) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		if principal == nil || string(principal.UserID) != expected {
+			writeError(w, r, entity.ErrUnauthorized)
+			return
+		}
+		ctx := context.WithValue(r.Context(), replayIdentityKey{}, verifiedReplayIdentity{h.authUC, token, principal})
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }

@@ -3729,3 +3729,178 @@ pre {
         transition-duration: 0.01ms !important;
     }
 }
+
+/* Game workflow: compact summary, comfortable tap targets, and visible sync state. */
+.global-sync-bar {
+    position: sticky;
+    top: env(safe-area-inset-top, 0px);
+    z-index: 20;
+    margin: 0;
+    padding: 4px 8px;
+    background: var(--panel-strong);
+    border: 1px solid var(--line);
+    border-radius: 9px;
+}
+
+.global-sync-main, .global-sync-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.global-sync-main { justify-content: space-between; }
+.global-sync-copy { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+#global-sync-status { color: var(--text); font-size: .86rem; font-weight: 600; }
+#global-sync-detail { display: block; color: var(--muted); font-size: .75rem; }
+.global-sync-controls { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; }
+.global-sync-controls button, .sync-status-action { min-height: 44px; min-width: 44px; }
+.global-sync-controls button { padding: 6px 9px; font-size: .78rem; }
+.view-cache-status {
+    padding: 5px 9px;
+    font-size: .82rem;
+    color: var(--muted);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+}
+.view-cache-status button { min-height: 44px; min-width: 44px; }
+body[data-screen="blinds"][data-blinds-mode="presentation"] .global-sync-bar,
+body[data-screen="blinds"][data-blinds-mode="presentation"] #legacy-outbox-warning,
+body[data-screen="blinds"][data-blinds-mode="presentation"] #incompatible-server-warning { display: none; }
+
+.session-quick-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+    position: sticky;
+    z-index: 12;
+    top: calc(env(safe-area-inset-top, 0px) + var(--global-sync-height, 0px));
+    padding: 4px 0;
+    background: var(--bg);
+    border-radius: 8px;
+}
+.session-quick-actions:has(.session-action-switch[hidden]):has(#session-player-actions[hidden]):has(#session-undo-last-btn[hidden]) { display: none; }
+.session-quick-actions .session-action-switch { grid-column: 1 / -1; padding: 2px; margin: 0; }
+.session-quick-actions #session-player-actions { padding: 0; margin: 0; }
+.session-quick-actions #session-player-actions:has(+ #session-undo-last-btn[hidden]) { grid-column: 1 / -1; }
+.session-quick-actions button { min-height: 44px; min-width: 44px; }
+.session-quick-actions .session-add-player-btn { padding: 6px 10px; justify-content: center; gap: 8px; }
+.session-quick-actions .session-add-player-btn .lobby-start-icon { width: 23px; height: 23px; }
+.session-undo-last-btn { padding: 6px 12px; }
+.session-summary-panel .session-status { display: inline-flex; }
+.session-summary-panel .session-status.active:not([data-pending="true"]) { display: none; }
+.session-summary-panel .session-status.finished,
+.session-summary-panel .session-status[data-pending] { font-size: .85rem; text-transform: none; padding: 6px 9px; }
+.session-summary-panel .session-status:empty { display: none; }
+.session-players-panel { padding: 6px 12px; }
+#players-wrap .player-row { scroll-margin-block: calc(var(--global-sync-height, 0px) + 108px) 0; }
+#players-wrap .row-action { min-height: 44px; min-width: 72px; }
+#players-wrap .player-row .inline-stats { gap: 4px 8px; }
+#operations-wrap button, #operations-panel summary, #overview-sessions-panel summary { min-height: 44px; }
+#finish-session-hint { margin: 0; }
+#results-pending-finish { margin: 0; padding: 12px; border: 1px solid var(--line-gold); border-radius: 8px; color: #f0c978; }
+.blinds-stale-end { color: #f0c978; font-size: .9rem; margin: 4px 0 8px; }
+
+.modal-root {
+    align-items: center;
+    overflow: hidden;
+    inset: auto;
+    top: var(--modal-viewport-top, 0px);
+    left: var(--modal-viewport-left, 0px);
+    width: var(--modal-viewport-width, 100vw);
+    height: var(--modal-viewport-height, 100dvh);
+    padding: 12px;
+}
+.modal {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 100%;
+    min-height: 0;
+    overflow: hidden;
+}
+.modal:focus { outline: none; }
+#modal-form {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    overflow: hidden;
+}
+.modal-fields {
+    min-height: 0;
+    flex: 1 1 auto;
+    display: grid;
+    gap: 10px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 1px;
+}
+.modal-fields label,
+.modal-fields textarea,
+.modal-fields input,
+.modal-fields select { min-width: 0; }
+.modal-fields input,
+.modal-fields select,
+.modal-fields textarea { font-size: max(16px, 1rem); min-height: 44px; }
+.modal-actions {
+    position: sticky;
+    bottom: 0;
+    flex-shrink: 0;
+    align-items: stretch;
+    padding: 6px 0 0;
+    background: var(--panel-strong);
+}
+.modal-actions button, .modal-number-stepper button, .modal-presets button { min-height: 44px; min-width: 44px; }
+.modal-actions button[type="submit"] { flex: 1 1 160px; }
+.modal-actions button[type="button"] { flex: 0 1 auto; }
+.modal-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.modal-presets button { flex: 1 1 auto; padding: 7px 10px; }
+.modal-error { margin: 0; color: #ff9a8b; overflow-wrap: anywhere; }
+.modal-select-search { display: block; }
+.modal-select-search input { margin-top: 4px; }
+
+@media (max-width: 720px) {
+    body { overflow-x: clip; }
+    .app-header { padding: max(6px, env(safe-area-inset-top, 0px)) 10px 6px; }
+    .layout { margin-top: 6px; gap: 8px; }
+    #screen-session { gap: 8px; }
+    #screen-session .session-summary-panel { padding: 0; }
+    .session-summary-panel .session-toolbar { margin: 0 0 3px; gap: 0; }
+    .session-summary-panel .session-meta-row { margin: 0; gap: 4px; font-size: .78rem; }
+    .session-summary-panel .session-meta-item { gap: 4px; }
+    .session-summary-panel .session-meta-item img { width: 12px; height: 12px; }
+    .session-summary-panel .session-status-row { margin: 0; }
+    .session-summary-panel .session-config-stats,
+    .session-summary-panel .session-totals-stats { gap: 4px; }
+    .session-summary-panel .session-config-stats .stat,
+    .session-summary-panel .session-totals-stats .stat { min-width: 0; padding: 2px 6px; gap: 5px; font-size: .86rem; }
+    .session-summary-panel .session-config-stats .admin-editable-stat { min-height: 44px; }
+    .session-summary-panel .session-balance-stat { margin: 3px 0; padding: 5px 9px; }
+    .session-summary-panel #stat-total-chips { font-size: 1.26rem; font-variant-numeric: tabular-nums; }
+    .session-summary-panel .stat-label { letter-spacing: 0; font-size: .73rem; }
+    .session-summary-panel .sync-status-indicator { margin: 3px 0; padding: 3px 7px; font-size: .77rem; }
+    .session-summary-panel .sync-status-detail { margin-top: 3px; }
+    #players-wrap .player-row { padding: 6px 2px; gap: 6px; min-height: 58px; }
+    #players-wrap .row-main { gap: 2px; }
+    #players-wrap .inline-stats { gap: 2px 7px; font-size: .79rem; }
+    #players-wrap .player-name-line { font-size: .94rem; }
+    #players-wrap .row-action { padding: 7px 9px; }
+    .global-sync-main { flex-wrap: wrap; }
+    .global-sync-controls { gap: 4px; }
+    .global-sync-controls button { min-height: 44px; }
+    .blinds-primary-actions button, .blinds-editor-actions button,
+    .blinds-tools-stack button, .blinds-presentation-exit-btn { min-height: 44px; }
+    .modal-root {
+        align-items: end;
+        padding: 6px 8px max(6px, env(safe-area-inset-bottom, 0px));
+    }
+    .modal {
+        width: 100%;
+        border-radius: 14px 14px 8px 8px;
+        padding: 12px;
+    }
+    .modal h3 { font-size: 1.07rem; }
+    .modal p { font-size: .88rem; line-height: 1.35; }
+    .modal-actions { margin-top: 2px; }
+}
+#blinds-back-icon.is-back-chevron { transform: rotate(180deg); }

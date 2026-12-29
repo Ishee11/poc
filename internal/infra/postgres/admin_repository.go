@@ -34,7 +34,7 @@ func (r *AdminRepository) UpdateSessionConfig(tx usecase.Tx, sessionID entity.Se
 		UPDATE sessions
 		SET chip_rate = $2,
 			big_blind = $3,
-			currency = $4
+			currency = COALESCE(NULLIF($4::text,''),currency)
 		WHERE id = $1
 	`, sessionID, chipRate, bigBlind, currency)
 	if err != nil {
@@ -150,7 +150,8 @@ func (r *AdminRepository) DeleteSessionFinish(tx usecase.Tx, sessionID entity.Se
 	tag, err := tx.Exec(ctx, `
 		UPDATE sessions
 		SET status = 'active',
-			finished_at = NULL
+			finished_at = NULL,
+ finished_occurred_at=NULL, finish_occurred_recorded_at=NULL
 		WHERE id = $1
 		  AND status = 'finished'
 	`, sessionID)

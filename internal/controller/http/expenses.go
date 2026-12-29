@@ -143,7 +143,7 @@ func (h *OperationHandler) isAdmin(r *http.Request) bool {
 		return false
 	}
 
-	principal, err := h.authUC.CurrentUser(r.Context(), cookie.Value)
+	principal, err := apiPrincipal(r, h.authUC, cookie.Value)
 	if err != nil {
 		return false
 	}

@@ -35,10 +35,11 @@ func (h *OperationHandler) BuyIn(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ack, err := h.buyInUC.Execute(r.Context(), command.BuyInCommand{
-		RequestID: req.RequestID,
-		SessionID: entity.SessionID(req.SessionID),
-		PlayerID:  entity.PlayerID(req.PlayerID),
-		Chips:     req.Chips,
+		OccurredAt: replayOccurredAt(r, req.OccurredAt),
+		RequestID:  req.RequestID,
+		SessionID:  entity.SessionID(req.SessionID),
+		PlayerID:   entity.PlayerID(req.PlayerID),
+		Chips:      req.Chips,
 	})
 
 	if err != nil {

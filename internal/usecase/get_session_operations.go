@@ -71,7 +71,10 @@ func (uc *GetSessionOperationsUseCase) execute(
 		return nil, err
 	}
 
-	// 4. маппинг
+	return operationDTOs(ops), nil
+}
+
+func operationDTOs(ops []*entity.Operation) []OperationDTO {
 	result := make([]OperationDTO, 0, len(ops))
 	for _, op := range ops {
 		var referenceID *entity.OperationID
@@ -81,6 +84,7 @@ func (uc *GetSessionOperationsUseCase) execute(
 		}
 
 		result = append(result, OperationDTO{
+			OccurredAt:  op.OccurredAt(),
 			ID:          op.ID(),
 			Type:        op.Type(),
 			PlayerID:    op.PlayerID(),
@@ -90,5 +94,50 @@ func (uc *GetSessionOperationsUseCase) execute(
 		})
 	}
 
+	return result
+}
+
+// A page's count, contents, and revision are from a single repeatable-read
+// snapshot. A subsequent page must identify that same revision, otherwise
+// reject rather than silently splice together different ledger versions.
+type SessionHistoryPage struct {
+	Operations []OperationDTO `json:"operations"`
+	Total      int64          `json:"total"`
+	HasMore    bool           `json:"has_more"`
+	Revision   string         `json:"revision"`
+}
+
+func (uc *GetSessionOperationsUseCase) ExecuteHistory(ctx context.Context, q GetSessionOperationsQuery, revision string) (*SessionHistoryPage, error) {
+	if q.Limit < 1 || q.Limit > 100 || q.Offset < 0 || len(revision) > 96 || (q.Offset > 0 && revision == "") {
+		return nil, entity.ErrInvalidHistoryPagination
+	}
+	result := &SessionHistoryPage{Operations: make([]OperationDTO, 0)}
+	err := uc.txManager.RunInTx(ctx, func(tx Tx) error {
+		if _, err := uc.sessionReader.FindByID(tx, q.SessionID); err != nil {
+			return err
+		}
+		total, current, err := uc.projection.HistoryRevision(tx, q.SessionID)
+		if err != nil {
+			return err
+		}
+		if revision != "" && revision != current {
+			return entity.ErrHistoryChanged
+		}
+		result.Total = total
+		result.Revision = current
+		if int64(q.Offset) >= total {
+			return nil
+		}
+		ops, err := uc.projection.ListBySession(tx, q.SessionID, q.Limit, q.Offset)
+		if err != nil {
+			return err
+		}
+		result.Operations = operationDTOs(ops)
+		result.HasMore = int64(q.Offset)+int64(len(ops)) < total
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
 	return result, nil
 }

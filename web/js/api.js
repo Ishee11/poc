@@ -1,5 +1,7 @@
+import { expectedAccount } from "./offline-identity.js";
 import {
   createRequestClient,
+  ERROR_KINDS,
   createRequestId,
   serializeBuyInCommand,
   serializeCashOutCommand,
@@ -10,7 +12,161 @@ const API = window.location.origin;
 
 // ===== core =====
 
-const request = createRequestClient({ baseURL: API });
+const rawRequest = createRequestClient({ baseURL: API });
+// A syntactically valid JSON response is not necessarily a successful API
+// read. Validate the fields actually consumed by the local game and its cache
+// before handing them to view code. A malformed object must never be treated
+// as an empty collection or zero money.
+const record = value => Boolean(value && typeof value === "object" && !Array.isArray(value));
+const id = value => typeof value === "string" && value.trim() !== "";
+const int = Number.isSafeInteger;
+const nonnegative = value => int(value) && value >= 0;
+const positive = value => int(value) && value > 0;
+const timestamp = value => typeof value === "string" && Number.isFinite(Date.parse(value));
+const optionalTime = value => value == null || timestamp(value);
+const currency = value => ["RUB", "USD"].includes(value);
+const sessionStatus = value => ["active", "finished"].includes(value);
+const list = (value, validRow, key) => Array.isArray(value) &&
+  value.every(validRow) && (key === undefined || new Set(value.map(key)).size === value.length);
+const player = value => record(value) && id(value.player_id) && typeof value.name === "string";
+// A historical migration stored 0 for an unknown big blind. Accept that
+// existing value on reads without allowing a new zero-blind game.
+const sessionBase = value => record(value) && id(value.session_id) && sessionStatus(value.status) &&
+  positive(value.chip_rate) && nonnegative(value.big_blind) && currency(value.currency) &&
+  optionalTime(value.started_occurred_at) && optionalTime(value.finished_occurred_at);
+const sessionRow = value => sessionBase(value) && timestamp(value.created_at) &&
+  optionalTime(value.finished_at) && nonnegative(value.total_buy_in) && nonnegative(value.total_cash_out);
+const session = value => sessionRow(value) && typeof value.can_mutate === "boolean" &&
+  int(value.total_chips) && value.total_chips === value.total_buy_in - value.total_cash_out;
+const sessionPlayer = value => player(value) && nonnegative(value.buy_in) && nonnegative(value.cash_out) &&
+  int(value.profit_chips) && value.profit_chips === value.cash_out - value.buy_in &&
+  int(value.profit_money) && typeof value.in_game === "boolean";
+const playerStats = value => record(value) && id(value.player_id) &&
+  typeof (value.player_name ?? value.name) === "string" && nonnegative(value.sessions_count) &&
+  int(value.profit_money);
+const operation = value => record(value) && id(value.id) && id(value.player_id) &&
+  ["buy_in", "cash_out", "reversal"].includes(value.type) && positive(value.chips) &&
+  timestamp(value.created_at) && optionalTime(value.occurred_at) &&
+  (value.type !== "reversal" || id(value.reference_id));
+const operations = value => list(value, operation, row => row.id);
+const players = value => list(value, player, row => row.player_id);
+const sessionPlayers = value => list(value, sessionPlayer, row => row.player_id);
+const user = value => record(value) && id(value.id) && ["admin", "user"].includes(value.role);
+const configVersion = value => value === undefined || nonnegative(value);
+const blindClock = value => record(value) && ["idle", "running", "paused", "finished"].includes(value.status) &&
+  list(value.levels, level => record(level) &&
+    [level.small_blind, level.big_blind, level.duration_minutes].every(positive)) &&
+  int(value.current_level_index) && nonnegative(value.remaining_seconds) &&
+  (value.levels.length ? value.current_level_index >= 0 && value.current_level_index < value.levels.length
+    : value.current_level_index === -1 && value.status === "idle");
+const settlementTransfer = value => record(value) && id(value.id) && id(value.from) &&
+  id(value.to) && value.from !== value.to && positive(value.amount);
+const expense = value => record(value) && id(value.id) && typeof value.title === "string" &&
+  positive(value.amount) && list(value.participants, id) &&
+  list(value.payments, row => record(row) && id(row.player_id) && nonnegative(row.amount));
+
+function validReadResponse(path, body) {
+  const url = new URL(path, "https://api.invalid");
+  const sessionId = url.searchParams.get("session_id");
+  switch (url.pathname) {
+    case "/auth/config":
+      return record(body) && typeof body.enabled === "boolean" &&
+        configVersion(body.offline_first_version) && configVersion(body.offline_timestamp_version);
+    case "/auth/me": return record(body) && user(body.user);
+    case "/sessions": return session(body) && body.session_id === sessionId;
+    case "/sessions/ledger": {
+      if (!(record(body) && session(body.session) && body.session.session_id === sessionId &&
+            sessionPlayers(body.players) && operations(body.operations) &&
+            (body.base == null || body.base === "" ||
+              (id(body.base) && body.base === url.searchParams.get("base"))))) return false;
+      const sum = key => body.players.reduce((total, row) => total + row[key], 0);
+      return sum("buy_in") === body.session.total_buy_in && sum("cash_out") === body.session.total_cash_out;
+    }
+    case "/sessions/players": return sessionPlayers(body);
+    case "/sessions/operations": return operations(body);
+    case "/sessions/history": {
+      const offset = Number(url.searchParams.get("offset") || 0);
+      const limit = Number(url.searchParams.get("limit") || 50);
+      const requestedRevision = url.searchParams.get("revision");
+      return record(body) && operations(body.operations) && nonnegative(body.total) &&
+        id(body.revision) && (!requestedRevision || body.revision === requestedRevision) &&
+        body.operations.length <= limit && offset + body.operations.length <= body.total &&
+        typeof body.has_more === "boolean" && body.has_more === (offset + body.operations.length < body.total) &&
+        (!body.has_more || body.operations.length > 0);
+    }
+    case "/stats/sessions": {
+      const rows = Array.isArray(body) ? body : body?.sessions ?? body?.items;
+      return list(rows, sessionRow, row => row.session_id);
+    }
+    case "/players": return players(body);
+    case "/stats/players": return list(body, playerStats, row => row.player_id);
+    case "/stats/player":
+      return record(body) && playerStats(body.player) && body.player.player_id === url.searchParams.get("player_id") &&
+        nonnegative(body.total_sessions_count) && nonnegative(body.visible_sessions_count) &&
+        body.visible_sessions_count <= body.total_sessions_count &&
+        list(body.sessions, row => sessionBase(row) && timestamp(row.session_created_at) &&
+          nonnegative(row.buy_in_chips) && nonnegative(row.cash_out_chips) && int(row.profit_money), row => row.session_id);
+    case "/account":
+      return record(body) && Object.hasOwn(body, "player") &&
+        (body.player === null || player(body.player)) && typeof body.onboarding_required === "boolean" &&
+        (body.user === undefined || user(body.user));
+    case "/players/unlinked":
+    case "/account/players/available":
+      return record(body) && players(body.players);
+    case "/admin/accounts":
+      return record(body) && list(body.accounts, row => record(row) && id(row.id), row => row.id) && nonnegative(body.total);
+    case "/blinds-clock": return blindClock(body);
+    case "/settlement-transfers": return list(body, settlementTransfer, row => row.id);
+    case "/expenses": return list(body, expense, row => row.id);
+    case "/push/config":
+      return record(body) && typeof body.enabled === "boolean" && (!body.enabled || id(body.public_key));
+    case "/push/status": return record(body) && typeof body.subscribed === "boolean";
+    default:
+      if (/^\/auth\/telegram\/challenge\/[^/]+\/status$/.test(url.pathname))
+        return record(body) && id(body.status) && timestamp(body.expires_at);
+      return body != null;
+  }
+}
+
+function validWriteResponse(path, result, options) {
+  const url = new URL(path, "https://api.invalid");
+  const method = options.method || "GET";
+  if (method === "POST") {
+    switch (url.pathname) {
+      case "/sessions/finish":
+      case "/expenses/close":
+        // These endpoints intentionally acknowledge with HTTP 200 and no body.
+        return result.text === "" && result.body === null;
+      case "/sessions/start": return record(result.body) && id(result.body.session_id);
+      case "/players": return record(result.body) && id(result.body.player_id);
+      case "/operations/buy-in":
+      case "/operations/cash-out":
+      case "/operations/reverse": return record(result.body) && id(result.body.operation_id) &&
+        id(result.body.request_id) && id(result.body.session_id) && id(result.body.player_id) &&
+        positive(result.body.chips) && timestamp(result.body.created_at);
+    }
+  }
+  return true;
+}
+
+async function request(path, options = {}) {
+  const account = options.expectedAccount ?? expectedAccount();
+  const { expectedAccount: _expected, offlineV1 = false, ...rest } = options;
+  const result = await rawRequest(offlineV1 ? "/offline/v1" + path : path, {
+    ...rest,
+    headers: {
+      "Content-Type": "application/json", Accept: "application/json",
+      ...rest.headers,
+      ...(account && !path.startsWith("/auth/") ? { "X-Poker-Account": account } : {}),
+    },
+  });
+  const read = String(rest.method || "GET").toUpperCase() === "GET";
+  if (result.ok && !(read ? validReadResponse(path, result.body) : validWriteResponse(path, result, rest))) {
+    return { ...result, ok: false, body: null, errorKind: ERROR_KINDS.INVALID_RESPONSE,
+      text: "Unexpected API response shape" };
+  }
+  return result;
+}
 
 function withRequestId(resultPromise, requestId) {
   return resultPromise.then((result) => ({ ...result, requestId }));
@@ -153,25 +309,27 @@ function rid() {
 
 // ===== sessions =====
 
-export function startSession({ sessionId, chipRate, bigBlind, currency }) {
+export function startSession({ sessionId, chipRate, bigBlind, currency, requestId, expectedAccount, offlineV1, occurredAt }) {
   return request("/sessions/start", {
-    method: "POST",
+    method: "POST", expectedAccount, offlineV1,
     body: JSON.stringify({
-      // session_id: sessionId,
+      client_id: sessionId || undefined,
       chip_rate: chipRate,
       big_blind: bigBlind,
       currency,
-      request_id: rid(),
+      request_id: requestId || rid(),
+      occurred_at: offlineV1 ? occurredAt : undefined,
     }),
   });
 }
 
-export function finishSession({ sessionId }) {
+export function finishSession({ sessionId, requestId, expectedAccount, offlineV1, occurredAt }) {
   return request("/sessions/finish", {
-    method: "POST",
+    method: "POST", expectedAccount, offlineV1, allowEmptyResponse: true,
     body: JSON.stringify({
       session_id: sessionId,
-      request_id: rid(),
+      request_id: requestId || rid(),
+      occurred_at: offlineV1 ? occurredAt : undefined,
     }),
   });
 }
@@ -246,6 +404,16 @@ export function getSessionOperations(sessionId, { guestPlayerId } = {}) {
   return request(`/sessions/operations?${sessionAccessParams(sessionId, guestPlayerId)}`);
 }
 
+// First page omits revision. Include its returned revision on all subsequent
+// pages. A 409 history_changed must cause a fresh first-page read.
+export function getSessionHistory(sessionId, { guestPlayerId, limit = 50, offset = 0, revision } = {}) {
+  const params = new URLSearchParams(sessionAccessParams(sessionId, guestPlayerId));
+  params.set("limit", String(limit));
+  params.set("offset", String(offset));
+  if (revision) params.set("revision", revision);
+  return request(`/sessions/history?${params}`);
+}
+
 export function getExpenses(sessionId, { guestPlayerId } = {}) {
   return request(`/expenses?${sessionAccessParams(sessionId, guestPlayerId)}`);
 }
@@ -266,7 +434,7 @@ export function createExpense({ sessionId, title, amount, participants, payments
 
 export function closeExpenses(sessionId) {
   return request("/expenses/close", {
-    method: "POST",
+    method: "POST", allowEmptyResponse: true,
     body: JSON.stringify({ session_id: sessionId, request_id: rid() }),
   });
 }
@@ -296,34 +464,34 @@ export function saveSettlementTransfers(sessionId, transfers) {
 
 // ===== operations =====
 
-export function buyIn({ sessionId, playerId, chips, requestId }) {
+export function buyIn({ sessionId, playerId, chips, requestId, expectedAccount, offlineV1, occurredAt }) {
   const command = serializeBuyInCommand({ sessionId, playerId, chips, requestId });
   return withRequestId(
     request("/operations/buy-in", {
-      method: "POST",
-      body: JSON.stringify(command.payload),
+      method: "POST", expectedAccount, offlineV1,
+      body: JSON.stringify({ ...command.payload, occurred_at: offlineV1 ? occurredAt : undefined }),
     }),
     command.requestId,
   );
 }
 
-export function cashOut({ sessionId, playerId, chips, requestId }) {
+export function cashOut({ sessionId, playerId, chips, requestId, expectedAccount, offlineV1, occurredAt }) {
   const command = serializeCashOutCommand({ sessionId, playerId, chips, requestId });
   return withRequestId(
     request("/operations/cash-out", {
-      method: "POST",
-      body: JSON.stringify(command.payload),
+      method: "POST", expectedAccount, offlineV1,
+      body: JSON.stringify({ ...command.payload, occurred_at: offlineV1 ? occurredAt : undefined }),
     }),
     command.requestId,
   );
 }
 
-export function reverseOperation({ operationId, sessionId, requestId }) {
+export function reverseOperation({ operationId, sessionId, requestId, expectedAccount, offlineV1, occurredAt }) {
   const command = serializeReverseOperationCommand({ operationId, requestId });
   return withRequestId(
     request(`/operations/reverse?session_id=${encodeURIComponent(sessionId)}`, {
-      method: "POST",
-      body: JSON.stringify(command.payload),
+      method: "POST", expectedAccount, offlineV1,
+      body: JSON.stringify({ ...command.payload, occurred_at: offlineV1 ? occurredAt : undefined }),
     }),
     command.requestId,
   );
@@ -331,12 +499,13 @@ export function reverseOperation({ operationId, sessionId, requestId }) {
 
 // ===== players =====
 
-export function createPlayer(name) {
+export function createPlayer(name, { playerId, requestId, expectedAccount, offlineV1 } = {}) {
   return request("/players", {
-    method: "POST",
+    method: "POST", expectedAccount, offlineV1,
     body: JSON.stringify({
       name,
-      request_id: rid(),
+      client_id: playerId || undefined,
+      request_id: requestId || rid(),
     }),
   });
 }

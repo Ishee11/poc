@@ -8,7 +8,7 @@
         />
         <meta name="theme-color" content="#0b1117" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
-        <meta name="poker-local-first-session-writes" content="false" />
+        <meta name="poker-local-first-session-writes" content="true" />
         <meta name="poker-shell-version" content="v22-2026-12-10-buyin-confirm" />
         <meta
             name="apple-mobile-web-app-status-bar-style"
@@ -202,13 +202,13 @@
                             data-i18n-aria-label="nav.backHome"
                         >
                             <img
-                                class="app-nav-icon"
+                                class="app-nav-icon" id="blinds-back-icon"
                                 src="/static/svg/01-home-filled-white.svg"
                                 alt=""
                                 aria-hidden="true"
                             />
                             <span
-                                class="visually-hidden"
+                                class="visually-hidden" id="blinds-back-label"
                                 data-i18n="nav.backHome"
                                 >Back to Home</span
                             >
@@ -263,10 +263,27 @@
                 </div>
             </header>
 
+            <aside id="global-sync-bar" class="global-sync-bar" hidden aria-label="Synchronization" data-i18n-aria-label="sync.globalLabel">
+                <div class="global-sync-main">
+                    <div class="global-sync-copy">
+                        <span id="global-sync-status" role="status" aria-live="polite"></span>
+                        <small id="global-sync-detail" hidden></small>
+                    </div>
+                    <div class="global-sync-controls">
+                        <button type="button" class="secondary" id="global-sync-review" hidden data-i18n="sync.openPending">Open table</button>
+                        <button type="button" class="secondary" id="global-sync-retry" hidden data-i18n="sync.retry">Retry</button>
+                        <button type="button" class="secondary" id="offline-preflight-btn" data-i18n="sync.preflightShort" data-i18n-aria-label="sync.preflight">Readiness</button>
+                    </div>
+                </div>
+            </aside>
+
             <main class="layout">
-                <div id="page-notice" class="notice" hidden></div>
+                <p id="legacy-outbox-warning" role="status" hidden data-i18n="sync.legacyQueue"></p>
+        <p id="incompatible-server-warning" role="status" hidden data-i18n="sync.olderServer"></p>
+        <div id="page-notice" class="notice" role="status" aria-live="polite" aria-atomic="true" hidden></div>
 
                 <section class="screen active" id="screen-lobby">
+                    <div id="lobby-cache-status" class="view-cache-status" role="status" aria-live="polite" hidden></div>
                     <div class="grid lobby-primary">
                         <div class="panel lobby-connect-panel">
                             <h2>
@@ -580,9 +597,11 @@
                                 -
                             </div>
                         </div>
-                        <div class="blinds-timer-display" id="blinds-timer">
+                        <span id="blinds-presentation-state" class="status-pill" hidden></span>
+                                <div class="blinds-timer-display" id="blinds-timer">
                             00:00
                         </div>
+                        <p id="blinds-stale-end" class="blinds-stale-end" role="status" hidden data-i18n="blinds.staleEnd">Connect to verify the current level.</p>
                         <div class="blinds-scoreboard">
                             <div class="blinds-score-item">
                                 <div
@@ -1191,6 +1210,7 @@
                                     <span id="workspace-finished-time">-</span>
                                 </span>
                             </div>
+                            <div id="workspace-game-time-note" class="muted" data-i18n="session.gameTimeUnverified" hidden>Time saved on this device; not checked against the server yet.</div>
                             <div class="title-row session-status-row">
                                 <span
                                     id="workspace-status"
@@ -1209,12 +1229,12 @@
                         <div
                             id="session-sync-status"
                             class="sync-status-indicator"
-                            data-sync-status="online_fresh"
+                            data-sync-status="unknown"
                             role="status"
                             aria-live="polite"
                         >
                             <span class="sync-status-dot" aria-hidden="true"></span>
-                            <span id="session-sync-status-label">Online</span>
+                            <span id="session-sync-status-label" data-i18n="blinds.waiting">Connecting…</span>
                             <button
                                 type="button"
                                 class="secondary sync-status-action"
@@ -1228,28 +1248,6 @@
                             role="alert"
                             hidden
                         ></div>
-
-                        <div class="stats session-config-stats">
-                            <div class="stat" id="stat-chip-rate-card">
-                                <div
-                                    class="stat-label"
-                                    data-i18n="session.chipRate"
-                                >
-                                    Chip Rate
-                                </div>
-                                <div id="stat-chip-rate">-</div>
-                            </div>
-
-                            <div class="stat" id="stat-big-blind-card">
-                                <div
-                                    class="stat-label"
-                                    data-i18n="session.bigBlind"
-                                >
-                                    Big Blind
-                                </div>
-                                <div id="stat-big-blind">-</div>
-                            </div>
-                        </div>
 
                         <div
                             class="stat session-balance-stat"
@@ -1283,11 +1281,29 @@
                             </div>
                         </div>
 
-                        <div
-                            id="finish-session-hint"
-                            class="finish-hint"
-                            hidden
-                        ></div>
+                        <div class="stats session-config-stats">
+                            <div class="stat" id="stat-chip-rate-card">
+                                <div
+                                    class="stat-label"
+                                    data-i18n="session.chipRate"
+                                >
+                                    Chip Rate
+                                </div>
+                                <div id="stat-chip-rate">-</div>
+                            </div>
+
+                            <div class="stat" id="stat-big-blind-card">
+                                <div
+                                    class="stat-label"
+                                    data-i18n="session.bigBlind"
+                                >
+                                    Big Blind
+                                </div>
+                                <div id="stat-big-blind">-</div>
+                            </div>
+                        </div>
+
+
 						<div id="session-read-only-hint" class="session-read-only-hint" hidden data-i18n="session.readOnly">
 							Только просмотр. Войдите как участник, чтобы вносить изменения.
 						</div>
@@ -1309,10 +1325,11 @@
                         </div>
                     </div>
 
+                    <div class="session-quick-actions">
                     <div
                         class="session-action-switch"
                         role="group"
-                        aria-label="Player action mode"
+                        aria-label="Player action mode" data-i18n-aria-label="session.actionMode"
                     >
                         <button
                             type="button"
@@ -1345,14 +1362,16 @@
                                 aria-hidden="true"
                             />
                             <span>
-                                <strong data-i18n="session.addPlayerCombined"
+                                <strong data-i18n="session.addPlayerShort"
                                     >Add / create player</strong
                                 >
                             </span>
                         </button>
                     </div>
+                        <button type="button" id="session-undo-last-btn" class="secondary session-undo-last-btn" hidden data-i18n="session.undoLast">Undo last</button>
+                    </div>
 
-                    <div class="panel">
+                    <div class="panel session-players-panel">
                         <div id="players-wrap"></div>
                     </div>
 
@@ -1392,6 +1411,11 @@ class="results-close-bill-btn"
                         >
                             Finish Session
                         </button>
+                        <div
+                            id="finish-session-hint"
+                            class="finish-hint" role="status" aria-live="polite"
+                            hidden
+                        ></div>
                     </div>
 
                     <details
@@ -1404,6 +1428,7 @@ class="results-close-bill-btn"
                                 <span id="session-operations-count">0</span>
                             </span>
                         </summary>
+                        <p class="muted" data-i18n="session.operationTimeHint">Pending rows show this device’s time. Confirmed rows use the saved game time when accepted by the server; records without an accepted device time show server receipt time. The order of recorded actions is unchanged.</p>
                         <div id="operations-wrap"></div>
                     </details>
 
@@ -1424,17 +1449,23 @@ class="results-close-bill-btn"
                 </section>
 
                 <section class="screen" id="screen-results">
+                    <p id="results-pending-finish" role="status" hidden data-i18n="notice.finishSavedLocally"></p>
 					<div id="results-read-only-hint" class="session-read-only-hint" hidden data-i18n="session.readOnly">
 						Только просмотр. Войдите как участник, чтобы вносить изменения.
 					</div>
                     <div class="panel" id="session-settlement-panel">
                         <h3 data-i18n="settlement.title">Итоговые переводы</h3>
+                        <p class="hint" data-i18n="settlement.gameOnlyHint"></p>
                         <div id="settlement-wrap"></div>
+                        <details id="historical-transfers">
+                            <summary data-i18n="settlement.archiveTitle"></summary>
+                            <div id="historical-transfers-content" role="status"></div>
+                        </details>
                     </div>
 
                     <details
                         class="panel panel-disclosure action-card"
-                        id="session-expenses-panel"
+                        id="session-expenses-panel" hidden
                     >
                         <summary class="panel-title-row">
                             <h3 data-i18n="expenses.title">Счет после игры</h3>
@@ -1540,7 +1571,7 @@ class="results-close-bill-btn"
                     <button
                         type="button"
                         class="results-close-bill-btn"
-                        id="close-expenses-btn"
+                        id="close-expenses-btn" hidden
                         data-i18n="expenses.closeBill"
                     >
                         Закрыть счет
@@ -1548,6 +1579,7 @@ class="results-close-bill-btn"
                 </section>
 
                 <section class="screen" id="screen-player">
+                    <div id="player-detail-cache-status" class="view-cache-status" role="status" aria-live="polite" hidden></div>
                     <div class="panel">
                         <div class="toolbar">
                             <div>
@@ -1610,6 +1642,7 @@ class="results-close-bill-btn"
                 </section>
 
                 <section class="screen" id="screen-players-stats">
+                    <div id="players-stats-cache-status" class="view-cache-status" role="status" aria-live="polite" hidden></div>
                     <div class="panel">
                         <div class="toolbar">
                             <div>

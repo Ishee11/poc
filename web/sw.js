@@ -19,11 +19,13 @@ self.addEventListener("install", (event) => {
             }
           }),
         );
-      })
-      .then(() => self.skipWaiting()),
+      }),
   );
 });
 
+// Let updates wait until the old shell is no longer in use. First installs
+// activate normally. Never navigate an open page from activation: its fetch
+// may need this same worker to finish activating, causing a circular wait.
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
@@ -37,8 +39,7 @@ self.addEventListener("activate", (event) => {
             .map((name) => caches.delete(name)),
         ),
       )
-      .then(() => clients.claim())
-      .then(() => refreshSafeShellClients()),
+      .then(() => clients.claim()),
   );
 });
 
@@ -87,7 +88,7 @@ self.addEventListener("push", (event) => {
 });
 
 const SHELL_CACHE_PREFIX = "poker-session-control-shell-";
-const SHELL_CACHE_VERSION = "v22-2026-12-10-buyin-confirm";
+const SHELL_CACHE_VERSION = "v25-2026-12-29-hardening";
 const SHELL_CACHE_NAME = `${SHELL_CACHE_PREFIX}${SHELL_CACHE_VERSION}`;
 
 const REQUIRED_SHELL_ASSETS = Object.freeze([
@@ -96,11 +97,18 @@ const REQUIRED_SHELL_ASSETS = Object.freeze([
   "/static/css/main.css",
   "/static/js/startup.js",
   "/static/js/app.js",
+  "/static/js/game-time.js",
+  "/static/js/game-settlement.js",
+  "/static/js/session-history-view.js",
   "/static/js/account-ownership-ui.js",
   "/static/js/api.js",
   "/static/js/i18n.js",
   "/static/js/network-contract.js",
   "/static/js/offline-db.js",
+  "/static/js/offline-identity.js",
+  "/static/js/offline-conflicts.js",
+  "/static/js/local-session-lifecycle.js",
+  "/static/js/scoped-local-db.js",
   "/static/js/offline-sync.js",
   "/static/js/player-session-visibility.js",
   "/static/js/rollout.js",
@@ -146,25 +154,6 @@ function isAppShellNavigationPath(pathname) {
     pathname.startsWith("/player/") ||
     pathname.startsWith("/session/") ||
     pathname.startsWith("/blinds/");
-}
-
-async function refreshSafeShellClients() {
-  const windowClients = await clients.matchAll({ type: "window", includeUncontrolled: true });
-  await Promise.all(
-    windowClients.map((client) => {
-      const url = new URL(client.url);
-      if (url.origin !== self.location.origin) return undefined;
-      if (!isSafeShellRefreshPath(url.pathname)) return undefined;
-      return client.navigate(client.url);
-    }),
-  );
-}
-
-function isSafeShellRefreshPath(pathname) {
-  return pathname === "/" ||
-    pathname === "/profile" ||
-    pathname === "/players/stats" ||
-    pathname.startsWith("/player/");
 }
 
 async function activeShellNavigation(request) {

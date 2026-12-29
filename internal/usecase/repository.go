@@ -1,6 +1,9 @@
 package usecase
 
-import "github.com/ishee11/poc/internal/entity"
+import (
+	"github.com/ishee11/poc/internal/entity"
+	"time"
+)
 
 type SessionAggregates struct {
 	TotalBuyIn   int64
@@ -75,6 +78,10 @@ type SessionLocker interface {
 	FindByIDForUpdate(tx Tx, sessionID entity.SessionID) (*entity.Session, error)
 }
 
+type SessionCreator interface {
+	CreateOnly(tx Tx, session *entity.Session) error
+}
+
 type SessionWriter interface {
 	Save(tx Tx, session *entity.Session) error
 }
@@ -84,6 +91,10 @@ type SessionParticipantWriter interface {
 }
 
 type ProjectionRepository interface {
+	// HistoryRevision returns the count and an opaque change token over the full operation set.
+	// It must use the same transaction snapshot as ListBySession.
+	HistoryRevision(tx Tx, sessionID entity.SessionID) (total int64, revision string, err error)
+
 	GetSessionAggregates(tx Tx, sessionID entity.SessionID) (SessionAggregates, error)
 
 	GetPlayerAggregates(tx Tx, sessionID entity.SessionID) (map[entity.PlayerID]PlayerAggregates, error)
@@ -129,18 +140,20 @@ type DateTimeRangeBound struct {
 }
 
 type PlayerSessionStat struct {
-	SessionID         entity.SessionID `json:"session_id"`
-	Status            entity.Status    `json:"status"`
-	ChipRate          int64            `json:"chip_rate"`
-	BigBlind          int64            `json:"big_blind"`
-	Currency          entity.Currency  `json:"currency"`
-	SessionCreatedAt  string           `json:"session_created_at"`
-	SessionFinishedAt *string          `json:"session_finished_at,omitempty"`
-	LastActivityAt    *string          `json:"last_activity_at"`
-	BuyInChips        int64            `json:"buy_in_chips"`
-	CashOutChips      int64            `json:"cash_out_chips"`
-	ProfitChips       int64            `json:"profit_chips"`
-	ProfitMoney       int64            `json:"profit_money"`
+	StartedOccurredAt  *time.Time       `json:"started_occurred_at,omitempty"`
+	FinishedOccurredAt *time.Time       `json:"finished_occurred_at,omitempty"`
+	SessionID          entity.SessionID `json:"session_id"`
+	Status             entity.Status    `json:"status"`
+	ChipRate           int64            `json:"chip_rate"`
+	BigBlind           int64            `json:"big_blind"`
+	Currency           entity.Currency  `json:"currency"`
+	SessionCreatedAt   string           `json:"session_created_at"`
+	SessionFinishedAt  *string          `json:"session_finished_at,omitempty"`
+	LastActivityAt     *string          `json:"last_activity_at"`
+	BuyInChips         int64            `json:"buy_in_chips"`
+	CashOutChips       int64            `json:"cash_out_chips"`
+	ProfitChips        int64            `json:"profit_chips"`
+	ProfitMoney        int64            `json:"profit_money"`
 }
 
 type StatsRepository interface {

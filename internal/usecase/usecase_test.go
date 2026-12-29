@@ -2,7 +2,9 @@ package usecase
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"testing"
 	"time"
@@ -252,12 +254,13 @@ func (g *sequenceOperationIDGen) New() entity.OperationID {
 }
 
 type fakeIdempotencyRepo struct {
-	seen map[string]bool
-	err  error
+	seen      map[string]bool
+	creations map[[2]string]CreationReceipt
+	err       error
 }
 
 func newFakeIdempotencyRepo() *fakeIdempotencyRepo {
-	return &fakeIdempotencyRepo{seen: make(map[string]bool)}
+	return &fakeIdempotencyRepo{seen: make(map[string]bool), creations: make(map[[2]string]CreationReceipt)}
 }
 
 func (r *fakeIdempotencyRepo) Save(_ Tx, requestID string) error {
@@ -271,6 +274,20 @@ func (r *fakeIdempotencyRepo) Save(_ Tx, requestID string) error {
 	return nil
 }
 
+func (r *fakeIdempotencyRepo) ClaimCreation(_ Tx, c CreationReceipt) (bool, error) {
+	k := [2]string{c.Kind, c.ClientID}
+	for _, v := range r.creations {
+		if v.Kind == c.Kind && (v.RequestID == c.RequestID || v.ClientID == c.ClientID) {
+			if v != c {
+				return false, entity.ErrIdempotencyPayloadMismatch
+			}
+			return false, nil
+		}
+	}
+	r.creations[k] = c
+	return true, nil
+}
+
 type fakeOutboxRepo struct {
 	events []OutboxEvent
 }
@@ -278,6 +295,16 @@ type fakeOutboxRepo struct {
 func (r *fakeOutboxRepo) Save(_ Tx, event OutboxEvent) error {
 	r.events = append(r.events, event)
 	return nil
+}
+
+func (r *fakeOutboxRepo) MatchesFinishedSession(_ Tx, sessionID entity.SessionID, requestID string) (bool, error) {
+	for _, e := range r.events {
+		var payload sessionFinishedOutboxPayload
+		if e.EventType == OutboxEventSessionFinished && e.AggregateID == string(sessionID) && json.Unmarshal(e.Payload, &payload) == nil && payload.RequestID == requestID && payload.SessionID == sessionID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 type fakeStore struct {
@@ -404,6 +431,15 @@ func (r fakeProjectionRepo) GetLastOperationType(_ Tx, sessionID entity.SessionI
 		}
 	}
 	return "", false, nil
+}
+
+func (r fakeProjectionRepo) HistoryRevision(tx Tx, sessionID entity.SessionID) (int64, string, error) {
+	ops, err := r.ListBySession(tx, sessionID, len(r.store.ops), 0)
+	if err != nil {
+		return 0, "", err
+	}
+	dtos := operationDTOs(ops)
+	return int64(len(ops)), fmt.Sprintf("%d:%s", len(ops), operationDigest(dtos)), nil
 }
 
 func (r fakeProjectionRepo) ListBySession(_ Tx, sessionID entity.SessionID, limit int, offset int) ([]*entity.Operation, error) {
@@ -568,6 +604,7 @@ func TestStartSessionUseCase(t *testing.T) {
 		links,
 		fakeTxManager{},
 		sequenceSessionIDGen{next: "s1"},
+		newFakeIdempotencyRepo(),
 	)
 
 	id, err := uc.Execute(context.Background(), command.StartSessionCommand{UserID: "user-1", ChipRate: 2, BigBlind: 2, Currency: entity.CurrencyRUB})

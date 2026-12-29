@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/ishee11/poc/internal/entity"
@@ -11,13 +12,13 @@ import (
 type CreatePlayerUseCase struct {
 	helper          *Helper
 	txManager       TxManager
-	idempotencyRepo IdempotencyRepository
+	idempotencyRepo PlayerCreationReceipts
 }
 
 func NewCreatePlayerUseCase(
 	helper *Helper,
 	txManager TxManager,
-	idempotencyRepo IdempotencyRepository,
+	idempotencyRepo PlayerCreationReceipts,
 ) *CreatePlayerUseCase {
 	return &CreatePlayerUseCase{
 		helper:          helper,
@@ -35,6 +36,38 @@ func (uc *CreatePlayerUseCase) Execute(ctx context.Context, cmd command.CreatePl
 	var result entity.PlayerID
 
 	err := uc.txManager.RunInTx(ctx, func(tx Tx) error {
+		if cmd.ClientID != "" {
+			receipt, err := makeCreationReceipt("player", cmd.ClientID, cmd.UserID, cmd.RequestID, name)
+			if err != nil {
+				return err
+			}
+			fresh, err := uc.idempotencyRepo.ClaimCreation(tx, receipt)
+			if err != nil {
+				return err
+			}
+			id := entity.PlayerID(cmd.ClientID)
+			if fresh {
+				// All player/ledger/finish actions using request_id share its public namespace.
+				if err := uc.idempotencyRepo.Save(tx, cmd.RequestID); err != nil {
+					if errors.Is(err, entity.ErrDuplicateRequest) {
+						return entity.ErrIdempotencyPayloadMismatch
+					}
+					return err
+				}
+				player, err := entity.NewPlayer(id, name)
+				if err != nil {
+					return err
+				}
+				if _, err = uc.helper.SavePlayer(tx, player); err != nil {
+					return err
+				}
+			} else if _, err := uc.helper.playerRepo.GetByID(tx, id); err != nil {
+				// A later rename is legitimate. A deleted player cannot be acknowledged.
+				return err
+			}
+			result = id
+			return nil
+		}
 		return Idempotent(tx, uc.idempotencyRepo, cmd.RequestID, func() error {
 			id, err := uc.execute(tx, name)
 			if err != nil {

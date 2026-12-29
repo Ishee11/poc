@@ -1,4 +1,4 @@
-import { t } from "./i18n.js";
+import { getLanguage, t } from "./i18n.js";
 
 export function value(id) {
   const el = document.getElementById(id);
@@ -34,7 +34,8 @@ export function formatDate(v, { seconds = false } = {}) {
   const d = new Date(v);
   return isNaN(d.getTime())
     ? String(v)
-    : d.toLocaleString([], {
+    : d.toLocaleString(getLanguage() === "ru" ? "ru-RU" : "en-GB", {
+        hour12: false,
         year: "numeric",
         month: "2-digit",
         day: "2-digit",
@@ -70,6 +71,14 @@ export function generateRequestId(prefix = "req") {
 let noticeTimer = null;
 
 export function showNotice(message, kind = "info") {
+  // A submit failure belongs in the still-open dialog, beside its actions.
+  const modal = document.getElementById("modal-root");
+  const modalError = modal && !modal.hidden && modal.dataset?.submitting === "true" && kind === "error" ? modal.querySelector?.(".modal-error") : null;
+  if (message && modalError) {
+    modalError.textContent = message;
+    modalError.hidden = false;
+    return;
+  }
   const el = document.getElementById("page-notice");
   if (!el) return;
 
@@ -120,7 +129,19 @@ export function describeError(res, fallback = t("error.fallback")) {
   return res.text || fallback;
 }
 
+let globalSyncObserver = null;
+
+function observeGlobalSyncHeight() {
+  const element = document.getElementById("global-sync-bar");
+  if (!element || globalSyncObserver || typeof ResizeObserver !== "function") return;
+  globalSyncObserver = new ResizeObserver(() => {
+    document.documentElement.style.setProperty("--global-sync-height", Math.ceil(element.getBoundingClientRect().height) + "px");
+  });
+  globalSyncObserver.observe(element);
+}
+
 export function setScreen(name) {
+  observeGlobalSyncHeight();
   showNotice("");
   if (name !== "session") {
     const appTitle = document.querySelector(".app-brand h1");
@@ -230,6 +251,9 @@ function currentPath() {
 export function openModal({
   title,
   description = "",
+  descriptionFromValues = null,
+  confirmTextFromValues = null,
+  initialFocus = null,
   fields = [],
   confirmText = t("common.confirm"),
   cancelText = t("common.cancel"),
@@ -260,10 +284,15 @@ export function openModal({
           .join("");
 
         return `
-          <label data-modal-field-wrap="${escapeHtml(field.name)}"${conditionalAttrs}>
-            ${escapeHtml(field.label)}
-            <select name="${escapeHtml(field.name)}">${options}</select>
-          </label>
+          <div class="modal-select-field" data-modal-field-wrap="${escapeHtml(field.name)}"${conditionalAttrs}>
+            ${field.searchable ? `<label class="modal-select-search">${escapeHtml(field.searchPlaceholder || t("modal.searchPlayers"))}
+              <input type="search" autocomplete="off" data-modal-search-target="${escapeHtml(field.name)}" placeholder="${escapeHtml(field.searchPlaceholder || t("modal.searchPlayers"))}">
+            </label>` : ""}
+            <label>
+              ${escapeHtml(field.label)}
+              <select name="${escapeHtml(field.name)}">${options}</select>
+            </label>
+          </div>
         `;
       }
 
@@ -273,12 +302,13 @@ export function openModal({
           <span class="${field.step ? "modal-number-stepper" : ""}">
             ${
               field.step
-                ? `<button type="button" class="secondary" data-modal-step="${escapeHtml(String(-Math.abs(Number(field.step))))}" data-modal-step-target="${escapeHtml(field.name)}">-${escapeHtml(String(Math.abs(Number(field.step))))}</button>`
+                ? `<button type="button" class="secondary" data-modal-step="${escapeHtml(String(-Math.abs(Number(field.step))))}" data-modal-step-target="${escapeHtml(field.name)}" aria-label="${escapeHtml(t("modal.decreaseValue", { amount: formatNumber(Math.abs(Number(field.step))) }))}">-${escapeHtml(String(Math.abs(Number(field.step))))}</button>`
                 : ""
             }
             <input
               name="${escapeHtml(field.name)}"
               type="${escapeHtml(field.type || "text")}"
+              ${field.type === "number" ? 'inputmode="numeric"' : ""}
               value="${escapeHtml(field.value ?? "")}"
               ${field.min != null ? `min="${escapeHtml(field.min)}"` : ""}
               ${field.max != null ? `max="${escapeHtml(field.max)}"` : ""}
@@ -286,32 +316,53 @@ export function openModal({
             />
             ${
               field.step
-                ? `<button type="button" class="secondary" data-modal-step="${escapeHtml(String(Math.abs(Number(field.step))))}" data-modal-step-target="${escapeHtml(field.name)}">+${escapeHtml(String(Math.abs(Number(field.step))))}</button>`
+                ? `<button type="button" class="secondary" data-modal-step="${escapeHtml(String(Math.abs(Number(field.step))))}" data-modal-step-target="${escapeHtml(field.name)}" aria-label="${escapeHtml(t("modal.increaseValue", { amount: formatNumber(Math.abs(Number(field.step))) }))}">+${escapeHtml(String(Math.abs(Number(field.step))))}</button>`
                 : ""
             }
           </span>
+          ${Array.isArray(field.presets) && field.presets.length ? `<span class="modal-presets">
+            ${field.presets.map(preset => `<button type="button" class="secondary" data-modal-preset-target="${escapeHtml(field.name)}" data-modal-preset-value="${escapeHtml(preset.value)}">${escapeHtml(preset.label)}</button>`).join("")}
+          </span>` : ""}
         </label>
       `;
     })
     .join("");
 
   root.innerHTML = `
-    <div class="modal">
-      <h3>${escapeHtml(title)}</h3>
-      ${description ? `<p>${escapeHtml(description)}</p>` : ""}
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"
+      ${description || descriptionFromValues ? 'aria-describedby="modal-description"' : ""} tabindex="-1">
+      <h3 id="modal-title">${escapeHtml(title)}</h3>
       <form id="modal-form">
-        ${fieldMarkup}
+        <div class="modal-fields">
+          ${description || descriptionFromValues ? `<p id="modal-description">${escapeHtml(description)}</p>` : ""}
+          ${fieldMarkup}
+          <p class="modal-error" role="alert" hidden></p>
+        </div>
         <div class="modal-actions">
-          ${
-            showCancel
-              ? `<button type="button" class="secondary" id="modal-cancel-btn">${escapeHtml(cancelText)}</button>`
-              : ""
-          }
+          ${showCancel ? `<button type="button" class="secondary" id="modal-cancel-btn">${escapeHtml(cancelText)}</button>` : ""}
           <button type="submit" id="modal-confirm-btn" class="${escapeHtml(confirmClass)}">${escapeHtml(confirmText)}</button>
         </div>
       </form>
     </div>
   `;
+
+  const app = document.querySelector(".app");
+  const priorInert = app?.inert;
+  if (app) app.inert = true;
+
+  // iOS/Android keyboards can shrink or offset the visual viewport without
+  // changing layout viewport height. Keep the dialog inside the visible area.
+  const viewport = window.visualViewport;
+  const fitViewport = () => {
+    if (!viewport) return;
+    root.style.setProperty("--modal-viewport-height", viewport.height + "px");
+    root.style.setProperty("--modal-viewport-width", viewport.width + "px");
+    root.style.setProperty("--modal-viewport-top", viewport.offsetTop + "px");
+    root.style.setProperty("--modal-viewport-left", viewport.offsetLeft + "px");
+  };
+  fitViewport();
+  viewport?.addEventListener("resize", fitViewport);
+  viewport?.addEventListener("scroll", fitViewport);
 
   return new Promise((resolve) => {
     let submitting = false;
@@ -319,14 +370,21 @@ export function openModal({
     const close = (result) => {
       if (closed) return;
       closed = true;
+      window.removeEventListener("poker-audience-change", closeOnAudienceChange);
       root.removeEventListener("click", closeOnBackdrop);
       root.removeEventListener("keydown", handleKeydown);
+      viewport?.removeEventListener("resize", fitViewport);
+      viewport?.removeEventListener("scroll", fitViewport);
       root.hidden = true;
+      delete root.dataset.submitting;
       root.innerHTML = "";
+      if (app) app.inert = priorInert;
       if (priorFocus?.isConnected && !priorFocus.disabled) priorFocus.focus?.({ preventScroll: true });
       resolve(result);
     };
 
+    const closeOnAudienceChange = () => close(null);
+    window.addEventListener("poker-audience-change", closeOnAudienceChange);
     const closeOnBackdrop = (event) => {
       if (event.target === root && !submitting) close(null);
     };
@@ -335,13 +393,15 @@ export function openModal({
     const focusableSelector =
       'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+    const visibleFocusable = () => Array.from(root.querySelectorAll(focusableSelector)).filter(
+      (el) => !el.closest("[hidden]") && el.getClientRects().length > 0);
     const trapFocus = (event) => {
       if (event.key !== "Tab") return;
-      const focusable = Array.from(root.querySelectorAll(focusableSelector));
+      const focusable = visibleFocusable();
       if (!focusable.length) return;
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === root.querySelector(".modal"))) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && document.activeElement === last) {
@@ -377,15 +437,77 @@ export function openModal({
       });
     };
 
-    root.querySelector("#modal-form")?.addEventListener("input", syncConditionalFields);
-    root.querySelector("#modal-form")?.addEventListener("change", syncConditionalFields);
-    syncConditionalFields();
+    const form = root.querySelector("#modal-form");
+    const errorEl = root.querySelector(".modal-error");
+    const refreshPrompt = () => {
+      const current = Object.fromEntries(new FormData(form).entries());
+      if (typeof descriptionFromValues === "function") {
+        root.querySelector("#modal-description").textContent = String(descriptionFromValues(current) ?? "");
+      }
+      if (typeof confirmTextFromValues === "function") {
+        root.querySelector("#modal-confirm-btn").textContent = String(confirmTextFromValues(current) || confirmText);
+      }
+    };
+    const syncForm = () => {
+      syncConditionalFields();
+      if (!submitting) {
+        errorEl.hidden = true;
+        errorEl.textContent = "";
+      }
+      refreshPrompt();
+    };
+
+    root.querySelectorAll("[data-modal-search-target]").forEach(search => {
+      const target = Array.from(form.querySelectorAll("select")).find(el => el.name === search.dataset.modalSearchTarget);
+      if (!target) return;
+      let originalOptions = Array.from(target.options, option => option.cloneNode(true));
+      const filterOptions = () => {
+        const selected = target.value;
+        const query = search.value.trim().toLocaleLowerCase();
+        const choices = originalOptions.filter(option => !query || option.value === "__new__" ||
+          option.textContent.toLocaleLowerCase().includes(query));
+        const retained = choices.some(option => option.value === selected);
+        target.replaceChildren(...choices.map(option => option.cloneNode(true)));
+        if (!retained) {
+          const placeholder = new Option(t(choices.length ? "modal.chooseOption" : "modal.noMatchingOptions"), "");
+          target.prepend(placeholder);
+          target.value = "";
+        } else {
+          target.value = selected;
+        }
+        syncForm();
+      };
+      search.addEventListener("input", filterOptions);
+      target.addEventListener("modal-options-changed", () => {
+        originalOptions = Array.from(target.options, option => option.cloneNode(true));
+        filterOptions();
+      });
+    });
+    form.addEventListener("input", syncForm);
+    form.addEventListener("change", syncForm);
+    syncForm();
 
     window.setTimeout(() => {
       if (closed) return;
-      const firstFocusable = root.querySelector(focusableSelector);
-      if (firstFocusable instanceof HTMLElement) firstFocusable.focus();
+      const requested = initialFocus === "cancel" ? root.querySelector("#modal-cancel-btn")
+        : initialFocus === "confirm" ? root.querySelector("#modal-confirm-btn")
+          : Array.from(form.querySelectorAll("input,select,textarea")).find(el => el.name === initialFocus);
+      // Do not open the keyboard automatically, nor focus a +/- button as the default action.
+      const touchInput = window.matchMedia?.("(pointer: coarse)").matches &&
+        requested?.matches("input,textarea,select");
+      const focus = requested && !touchInput && !requested.disabled && !requested.closest("[hidden]")
+        ? requested : root.querySelector(".modal");
+      focus?.focus({ preventScroll: true });
     }, 0);
+
+    root.querySelectorAll("[data-modal-preset-target]").forEach(button => {
+      button.addEventListener("click", () => {
+        const input = Array.from(form.querySelectorAll("input")).find(el => el.name === button.dataset.modalPresetTarget);
+        if (!input || input.disabled) return;
+        input.value = button.dataset.modalPresetValue;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    });
 
     root.querySelector("#modal-cancel-btn")?.addEventListener("click", () => {
       if (!submitting) close(null);
@@ -420,6 +542,7 @@ export function openModal({
       }
 
       submitting = true;
+      root.dataset.submitting = "true";
       const confirmButton = root.querySelector("#modal-confirm-btn");
       const cancelButton = root.querySelector("#modal-cancel-btn");
       if (confirmButton) confirmButton.disabled = true;
@@ -433,7 +556,14 @@ export function openModal({
       } catch (error) {
         console.error("Modal confirmation failed:", error);
       }
+      if (closed) return;
+      if (errorEl.hidden) {
+        errorEl.textContent = t("modal.confirmError");
+        errorEl.hidden = false;
+      }
+      errorEl.scrollIntoView({ block: "nearest" });
       submitting = false;
+      delete root.dataset.submitting;
       if (confirmButton) confirmButton.disabled = false;
       if (cancelButton) cancelButton.disabled = false;
     });
