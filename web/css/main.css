@@ -3827,10 +3827,10 @@ body[data-screen="blinds"][data-blinds-mode="presentation"] #incompatible-server
     border-radius: 8px;
 }
 .session-quick-actions .session-action-switch { grid-column: 1 / -1; padding: 2px; margin: 0; }
-.session-quick-actions #session-player-actions { padding: 0; margin: 0; }
+#session-player-actions { margin-top: 8px; }
 .session-quick-actions button { min-height: 44px; min-width: 44px; }
-.session-quick-actions .session-add-player-btn { padding: 6px 10px; justify-content: center; gap: 8px; }
-.session-quick-actions .session-add-player-btn .lobby-start-icon { width: 23px; height: 23px; }
+#session-player-actions .session-add-player-btn { padding: 6px 10px; justify-content: center; gap: 8px; }
+#session-player-actions .session-add-player-btn .lobby-start-icon { width: 23px; height: 23px; }
 .session-summary-panel .session-status { display: inline-flex; }
 .session-summary-panel .session-status.active:not([data-pending="true"]) { display: none; }
 .session-summary-panel .session-status.finished,

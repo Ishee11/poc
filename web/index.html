@@ -9,7 +9,7 @@
         <meta name="theme-color" content="#0b1117" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="poker-local-first-session-writes" content="true" />
-        <meta name="poker-shell-version" content="v31-journal-only" />
+        <meta name="poker-shell-version" content="v32-live-balances" />
         <meta
             name="apple-mobile-web-app-status-bar-style"
             content="black-translucent"
@@ -1371,10 +1371,6 @@
                         <details id="session-actions-more" class="session-actions-more" hidden>
                             <summary data-i18n-aria-label="session.moreActions" aria-label="More actions">···</summary>
                             <div class="session-actions-popup">
-                                <div id="session-player-actions" hidden>
-                                    <button type="button" id="session-add-player-btn" class="secondary"
-                                        data-i18n="session.addPlayerShort">Add player</button>
-                                </div>
                                 <button type="button" class="secondary session-buy-in-default-btn"
                                     id="session-buy-in-default-btn" hidden>Set buy-in amount</button>
                                 <div id="session-delete-admin-panel" class="session-menu-destructive" hidden>
@@ -1395,6 +1391,12 @@
                             <span data-i18n="session.actionColumn">Action</span>
                         </div>
                         <div id="players-wrap"></div>
+                        <div id="session-player-actions" hidden>
+                            <button type="button" id="session-add-player-btn" class="session-add-player-btn">
+                                <img class="lobby-start-icon" src="/static/svg/05-plus-circle-gold.svg" alt="" aria-hidden="true" />
+                                <strong data-i18n="session.addPlayerShort">Add player</strong>
+                            </button>
+                        </div>
                     </details>
                     <button id="session-conflict-retry" type="button" class="secondary" data-sync-action="retry" data-i18n="sync.retry" hidden>Retry synchronization</button>
                     <div id="session-finished-preview" aria-label="Game calculation" data-i18n-aria-label="settlement.title" hidden></div>

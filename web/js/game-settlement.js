@@ -5,6 +5,15 @@ const cmp = (a,b) => a < b ? -1 : a > b ? 1 : 0;
 const idOf = p => p?.player_id || p?.id;
 const maxSafe = BigInt(Number.MAX_SAFE_INTEGER);
 
+// Live cash flow is rounded per player. Final settlement balances the whole table.
+export function liveBalanceMinor({buy_in, cash_out}, chipRate) {
+  if (![buy_in, cash_out, chipRate].every(safe) || buy_in < 0 || cash_out < 0 || chipRate <= 0) return null;
+  const chips = cash_out - buy_in;
+  const rate = BigInt(chipRate);
+  const amount = (BigInt(Math.abs(chips)) * 100n + rate / 2n) / rate;
+  return amount > maxSafe ? null : Math.sign(chips) * Number(amount);
+}
+
 export function gameSettlement({ session, players, queue, fresh = false }) {
   const empty = status => ({ status, balances: new Map(), transfers: [], rounded:false });
   if (!session) return empty('checking');

@@ -212,8 +212,6 @@ try {
   if (!sid || sid === 'fixture-session') throw Error('start did not create local session');
   console.log('Local session', sid);
   await gameClock(times.buy);
-  await click('#session-actions-more > summary');
-  await until('document.querySelector("#session-actions-more").open');
   await click('#session-add-player-btn');
   await modal({player_id: '__new__', name: 'Offline fixture', chips: '1000'});
   await stateIs('s.session?.totalChips===1000&&s.players.length===1');

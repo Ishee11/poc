@@ -23,8 +23,6 @@ try {
  await click('#start-session-toggle');await modal({chip_rate:'1',big_blind:'100'});
  await until("(async()=>{const s="+stateExpr+";return !!s.session?.id&&s.session?.status==='active'})()");
  let s=await getState();const sid=s.id;console.log('Real backend: local session started');
- await click('#session-actions-more > summary');
-  await until('document.querySelector("#session-actions-more").open');
   await click('#session-add-player-btn');await modal({player_id:'__new__',name:'Fixture Offline Player',chips:'1000'});
  await until("(async()=>{const s="+stateExpr+";return s.session?.totalChips===1000})()");
  s=await getState();let pid=s.players.find(x=>x.player_name==='Fixture Offline Player').player_id;

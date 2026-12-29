@@ -500,9 +500,15 @@ async function compactTableScenario(count,width,height){
     assert.equal(await evalJS(t,menuOpen),false);
     await assertTargets(t,[menuTrigger]);
     assert.match(await evalJS(t,`document.querySelector(${JSON.stringify(menuTrigger)}).getAttribute('aria-label')||''`),/действ|меню|actions|menu/i);
-    for(const selector of [nominalAction,addAction,deleteAction,"#finish-session-hint","#session-last-record"])
+    for(const selector of [nominalAction,deleteAction,"#finish-session-hint","#session-last-record"])
       assert.equal(await visible(t,selector),false,`${selector} must not occupy the normal table`);
-    assert.equal(await visible(t,"#finish-session-btn"),true,"finish remains discoverable");
+    assert.equal(await visible(t,"#finish-session-btn"),count===0);
+    assert.ok(await visible(t,addAction));
+    assert.ok(await evalJS(t,'document.querySelector("#session-add-player-btn").getBoundingClientRect().top >= document.querySelector("#players-wrap").getBoundingClientRect().bottom'));
+    if(count){
+      assert.ok(await visible(t,"[data-player-status].in-game"));
+      assert.ok(await visible(t,"[data-player-profit].profit-negative"));
+    }
     assert.equal(await evalJS(t,'document.querySelector("#operations-panel").open'),false,"journal remains collapsed on phone");
     assert.equal(await evalJS(t,'document.querySelector("#session-operations-count").textContent'),String(count));
     if(count)await assertTargets(t,[quick(a),player(a)]);
@@ -531,26 +537,19 @@ async function compactTableScenario(count,width,height){
     await noMutationSince(t,0,0);
     // Add and set nominal remain accessible, including an empty table. Opening
     // and cancellation are previews only; no direct/queued operations.
-    await selectTableAction(t,addAction);await waitVisible(t,'#modal-form select[name="player_id"]');
+    await tap(t,addAction);await waitVisible(t,'#modal-form select[name="player_id"]');
     await closeDialog(t);await noMutationSince(t,0,0);
     await selectTableAction(t,nominalAction);await waitVisible(t,amount);
     await setAmount(t,nominal);await tap(t,confirm);await until(t,`!${modalOpen}`,"nominal saved");
     await noMutationSince(t,0,0);
     if(count)assert.match(await evalJS(t,`document.querySelector(${JSON.stringify(quick(a))}).textContent`),/750/);
     assert.equal(await visible(t,"#finish-session-hint"),false,"nominal configuration did not expose a blocker");
-    await tap(t,"#finish-session-btn");await until(t,modalOpen,"finish review on demand");
-    assert.ok(await visible(t,".session-finish-review"));
-    if(count){
-      const description=await evalJS(t,'document.querySelector("#modal-description").textContent');
-      assert.match(description,/Сначала выведите оставшиеся фишки|First record the rest of the chips/i);
-      assert.ok(description.replace(/[^0-9]/g,"").includes(String(total)),"actual remaining chips in review");
-      assert.equal(await visible(t,confirm),false,"nonzero balance must not expose a finish confirmation");
-    }else{
+    if(!count){
+      await tap(t,"#finish-session-btn");await until(t,modalOpen,"finish review on demand");
       await waitVisible(t,confirm,"zero balance may explicitly confirm finish");
       assert.equal(await evalJS(t,`document.querySelector(${JSON.stringify(confirm)}).disabled`),false);
+      await closeDialog(t);await noMutationSince(t,0,0);
     }
-    await closeDialog(t);await noMutationSince(t,0,0);
-    assert.equal(await visible(t,"#finish-session-hint"),false,"cancelled review does not leave a permanent warning");
     // Deletion must be an admin menu action, not an always-visible red block.
     // A rapid repeated physical tap at its old coordinates must never submit
     // a delete or any other ledger operation without explicit confirmation.
@@ -579,7 +578,7 @@ async function compactTableScenario(count,width,height){
       if(await visible(t,deleteAction)&&!await evalJS(t,`document.querySelector(${JSON.stringify(deleteAction)}).disabled`)){
         await selectTableAction(t,deleteAction);await delay(450);assert.equal(await evalJS(t,modalOpen),false,"offline delete confirmation must not allow deletion");
       } else await pressKey(t,"Escape");
-      await selectTableAction(t,addAction);await waitVisible(t,'#modal-form select[name="player_id"]');
+      await tap(t,addAction);await waitVisible(t,'#modal-form select[name="player_id"]');
       // A real preceding offline admin warning must not cover the modal's
       // cancellation control, even on a shorter available keyboard viewport.
       if(await visible(t,"#page-notice")){
@@ -944,15 +943,8 @@ try {
   }
   await noMutationSince(device,...rejoinBefore);
 
-  await tap(device,"#finish-session-btn");
-  await until(device,modalOpen,"unbalanced finish review");
-  // No finish request must be possible before all chips are accounted for.
-  if(await visible(device,confirm)){
-    const info=await evalJS(device,`(()=>{const e=document.querySelector(${JSON.stringify(confirm)});return {disabled:e.disabled,text:e.textContent}})()`);
-    assert.ok(info.disabled||!/завершить|finish/i.test(info.text),"finish enabled on an unbalanced table");
-  }
-  await closeDialog(device);
-  await noMutationSince(device,...rejoinBefore);
+  assert.equal(await visible(device,"#finish-session-btn"),false);
+  assert.ok(await visible(device,"[data-player-status].settled"));
 
   // Simulate other correctly completed exit records. The remaining player is
   // the *only* one offered the full-table shortcut; simply opening is read-only.
