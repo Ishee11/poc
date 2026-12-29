@@ -1967,15 +1967,6 @@ body.admin-mode .admin-only {
     display: flex;
 }
 
-.finish-hint {
-    margin-top: 12px;
-    padding: 12px 14px;
-    border-radius: 8px;
-    border: 1px solid rgba(255, 208, 122, 0.42);
-    color: #ffe2aa;
-    background: rgba(255, 208, 122, 0.1);
-    font-weight: 700;
-}
 
 .toolbar .actions.actions-grid {
     display: grid;
@@ -3835,14 +3826,11 @@ body[data-screen="blinds"][data-blinds-mode="presentation"] #incompatible-server
     background: var(--bg);
     border-radius: 8px;
 }
-.session-quick-actions:has(.session-action-switch[hidden]):has(#session-player-actions[hidden]):has(#session-undo-last-btn[hidden]) { display: none; }
 .session-quick-actions .session-action-switch { grid-column: 1 / -1; padding: 2px; margin: 0; }
-.session-quick-actions #session-player-actions { padding: 0; margin: 0; }
-.session-quick-actions #session-player-actions:has(+ #session-undo-last-btn[hidden]) { grid-column: 1 / -1; }
+#session-player-actions { margin-top: 8px; }
 .session-quick-actions button { min-height: 44px; min-width: 44px; }
-.session-quick-actions .session-add-player-btn { padding: 6px 10px; justify-content: center; gap: 8px; }
-.session-quick-actions .session-add-player-btn .lobby-start-icon { width: 23px; height: 23px; }
-.session-undo-last-btn { padding: 6px 12px; }
+#session-player-actions .session-add-player-btn { padding: 6px 10px; justify-content: center; gap: 8px; }
+#session-player-actions .session-add-player-btn .lobby-start-icon { width: 23px; height: 23px; }
 .session-summary-panel .session-status { display: inline-flex; }
 .session-summary-panel .session-status.active:not([data-pending="true"]) { display: none; }
 .session-summary-panel .session-status.finished,
@@ -3853,7 +3841,6 @@ body[data-screen="blinds"][data-blinds-mode="presentation"] #incompatible-server
 #players-wrap .row-action { min-height: 44px; min-width: 72px; }
 #players-wrap .player-row .inline-stats { gap: 4px 8px; }
 #operations-wrap button, #operations-panel summary, #overview-sessions-panel summary { min-height: 44px; }
-#finish-session-hint { margin: 0; }
 #results-pending-finish { margin: 0; padding: 12px; border: 1px solid var(--line-gold); border-radius: 8px; color: #f0c978; }
 .blinds-stale-end { color: #f0c978; font-size: .9rem; margin: 4px 0 8px; }
 
@@ -3999,11 +3986,12 @@ body[data-screen="blinds"][data-blinds-mode="presentation"] #incompatible-server
 #screen-session[data-final-view="true"] #finished-roster-details { order: 2; }
 #screen-session[data-final-view="true"] #session-open-results-btn { order: 3; min-height: 44px; padding: 5px 10px; }
 #screen-session[data-final-view="true"] #operations-panel { order: 4; }
-#screen-session[data-final-view="true"] #session-delete-admin-panel { order: 5; }
+#screen-session[data-final-view="true"] .session-quick-actions { order:5; }
 #finished-roster-summary { min-height: 44px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; font-weight: 600; }
 #finished-roster-summary::after { content: "›"; color: var(--muted); font-size: 1.3rem; transform: none; }
 #finished-roster-details[open] > #finished-roster-summary::after { transform: rotate(90deg); }
 .settlement-compact { align-items: start; gap: 10px 18px; }
+.settlement-compact.settlement-balances-only { grid-template-columns: minmax(0, 1fr); }
 .settlement-compact > div { min-width: 0; }
 .settlement-compact h4 { margin: 0 0 6px; font-size: .95rem; }
 .settlement-compact h4 small { font-weight: 400; color: var(--muted); margin-inline-start: 4px; }
@@ -4308,132 +4296,375 @@ body:has(#global-sync-bar[data-compact="true"]) #screen-session #session-sync-st
 #account-offline-preflight-btn {min-height:44px;}
 
 .session-active-roster-heading, .session-roster-columns { display: none; }
-.session-actions-more { min-width: 44px; position: relative; }
-.session-actions-more summary {
-    display: flex; justify-content: center; align-items: center; list-style: none;
-    cursor:pointer; padding: 0 10px; height: 44px; min-width: 44px;
-    border-radius: 8px; border: 1px solid var(--line); background: var(--surface-soft);
-    color: var(--text); font-size: 1.4rem; font-weight: 700;
+/* One disclosure replaces all permanent table-level action buttons. Native
+   details/summary supplies the expanded state, Tab, Enter and Space. */
+.session-actions-more {
+    min-width:44px; position:relative; justify-self:end; grid-column:2;
 }
-.session-actions-more summary::-webkit-details-marker, .session-actions-more summary::after { display:none; }
-.session-actions-more[open] summary { margin:0; }
+.session-actions-more > summary {
+    display:flex; justify-content:center; align-items:center; list-style:none;
+    cursor:pointer; padding:0 10px; height:44px; min-width:44px;
+    border-radius:8px; border:1px solid var(--line); background:transparent;
+    color:var(--text); font-size:1.35rem; font-weight:700; margin:0;
+}
+.session-actions-more > summary::-webkit-details-marker,
+.session-actions-more > summary::after {display:none;}
+.session-actions-more[open] > summary {background:var(--surface-soft); margin:0;}
+.session-actions-more > summary:focus-visible {
+    outline:2px solid #e6f4eb; outline-offset:2px;
+}
 .session-actions-more .session-actions-popup {
-    position:absolute; z-index: 20; right: 0; top: calc(100% + 4px);
-    padding: 5px; background: var(--surface-strong); border: 1px solid var(--line);
-    border-radius: 8px; box-shadow: var(--shadow);
+    position:absolute; z-index:20; right:0; top:calc(100% + 4px);
+    width:min(268px,calc(100vw - 32px)); padding:5px;
+    display:grid; gap:2px; background:#0b100d; border:1px solid #43574b;
+    border-radius:10px; box-shadow:var(--shadow);
 }
-.session-actions-more .session-actions-popup button { white-space:nowrap; min-height:44px; width: max-content; }
-.session-actions-more:not([open]) .session-actions-popup { display:none; }
+.session-actions-more .session-actions-popup button {
+    display:block; min-height:44px; min-width:44px; width:100%;
+    padding:8px 10px; margin:0; text-align:left; font-size:.9rem;
+    color:var(--text); background:transparent; border-color:transparent;
+    box-shadow:none; white-space:normal; overflow-wrap:anywhere; font-weight:600;
+}
+.session-actions-more .session-actions-popup button:focus-visible {
+    outline:2px solid #e6f4eb; outline-offset:-2px;
+}
+.session-actions-more .session-actions-popup button:hover,
+.session-actions-more .session-actions-popup button:active {background:var(--surface-soft);}
+.session-actions-more .session-actions-popup .session-menu-destructive {
+    border-top:1px solid var(--line); padding-top:3px; margin-top:3px;
+}
+.session-actions-more .session-actions-popup .session-menu-destructive button {color:#ffb1a5;}
+.session-actions-more:not([open]) .session-actions-popup {display:none;}
+#screen-session .session-quick-actions:has(#session-actions-more[open]) {z-index:30;}
+#screen-session .session-quick-actions:has(#session-actions-more[hidden]) {display:none!important;}
 
 #screen-session[data-session-status="active"] #session-open-results-btn { display:none !important; }
-#screen-session[data-session-active="true"] {
-    gap: 8px;
+/* Player-centric active table. The legacy action-mode DOM is intentionally
+   not exposed; all money controls have explicitly named player targets. */
+#screen-session .session-action-switch {display:none!important;}
+#screen-session .session-table-info { grid-column:1 / -1; min-width:0; }
+#screen-session .session-table-info > summary {
+    display:none; cursor:pointer; padding:6px 0; min-height:44px;
+    color:var(--muted); font-size:.8rem; align-items:center; gap:8px;
 }
-#screen-session[data-session-active="true"] .session-summary-panel {
-    display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr);
-    gap: 2px; padding: 6px 10px; min-width:0;
-    border: 1px solid var(--line-gold); border-radius: 11px;
-    background: linear-gradient(115deg, rgba(246,183,57,.045), rgba(34,211,111,.035)), var(--panel);
+#screen-session .session-table-info .session-totals-stats,
+#screen-session .session-table-info .session-config-stats { min-width:0; }
+
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) {
+    grid-template-columns:minmax(0,1fr);
+    gap:8px; align-items:start;
 }
-#screen-session[data-session-active="true"] .session-toolbar,
-#screen-session[data-session-active="true"] #session-sync-status,
-#screen-session[data-session-active="true"] #session-sync-status-detail,
-#screen-session[data-session-active="true"] .session-balance-stat,
-#screen-session[data-session-active="true"] #session-money-panel,
-#screen-session[data-session-active="true"] #session-read-only-hint { grid-column: 1 / -1; margin:0; }
-#screen-session[data-session-active="true"] .session-toolbar { gap: 0; }
-#screen-session[data-session-active="true"] .session-meta-row {
-    display: flex; justify-content: flex-end; gap: 6px; align-items:center;
-    font-size: .8rem; color: var(--muted); margin:0;
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) > * {
+    grid-column:1 / -1; min-width:0;
 }
-#screen-session[data-session-active="true"] .session-status-row:not(:has(.session-status[data-pending="true"],button:not([hidden]))) { display:none; }
-#screen-session[data-session-active="true"] #workspace-game-time-note { grid-column:1 / -1; }
-#screen-session[data-session-active="true"] .session-balance-stat {
-    padding: 0; background: transparent; border:0;
-    gap: 8px; align-items: baseline; flex-wrap:wrap;
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-summary-panel {
+    display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+    gap:0 12px; padding:8px 10px 0; min-width:0;
+    border:0; border-bottom:1px solid var(--line); border-radius:0;
+    background:transparent;
 }
-#screen-session[data-session-active="true"] #stat-total-chips { font-variant-numeric:tabular-nums; font-size:1.75rem; line-height:1.12; }
-#screen-session[data-session-active="true"] .session-totals-stats,
-#screen-session[data-session-active="true"] .session-config-stats {
-    display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap:5px;
-    min-width:0; padding-top: 4px; border-top: 1px solid var(--line);
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-toolbar {
+    grid-column:1; grid-row:1; align-self:center;
+    gap:0; margin:0; min-width:0; padding:0;
+    display:grid;
 }
-#screen-session[data-session-active="true"] .session-config-stats { grid-template-columns:minmax(0,1fr) auto; }
-#screen-session[data-session-active="true"] .session-totals-stats .stat,
-#screen-session[data-session-active="true"] .session-config-stats .stat {
-    flex-direction:column; justify-content:flex-start; align-items:flex-start; gap:2px;
-    padding:0; border:0; background:transparent; min-width:0; min-height:0;
-    font-size: .86rem; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; line-height:1.18;
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-meta-row {
+    display:flex; flex-wrap:wrap; justify-content:flex-start; gap:4px 8px;
+    font-size:.84rem; color:var(--muted); margin:0; align-items:center;
 }
-#screen-session[data-session-active="true"] .session-config-stats .admin-editable-stat { min-height:44px; padding:4px; border:1px solid var(--line); }
-#screen-session[data-session-active="true"] .session-summary-panel .stat-label { text-transform:none; letter-spacing:0; font-size:.75rem; line-height:1.2; color:var(--muted); }
-#screen-session[data-session-active="true"] .session-action-switch { grid-column:1/-1; }
-#screen-session[data-session-active="true"] .session-quick-actions { grid-template-columns:minmax(0,1fr) auto auto; gap:3px; padding:0; }
-#screen-session[data-session-active="true"] .session-active-roster-heading {
-    display:flex; align-items:center; gap:5px; min-width:0; font-weight:650; font-size:.96rem;
+#screen-session .session-meta-row[hidden] {display:none!important;}
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-status-row:not(:has(.session-status[data-pending="true"],button:not([hidden]))) {display:none;}
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) #stat-total-chips-card {
+    grid-column:2; grid-row:1; align-self:center; justify-self:stretch;
+    margin:0; padding:0; background:transparent; border:0; box-shadow:none;
+    display:grid; grid-template-columns:minmax(0,1fr); align-content:center;
+    gap:2px; text-align:right;
 }
-#screen-session[data-session-active="true"] .session-active-roster-heading small { font-size:.78rem; color:var(--muted); font-weight:400; }
-#screen-session[data-session-active="true"] #session-player-actions { grid-column:auto; }
-#screen-session[data-session-active="true"] .session-add-player-btn { padding: 4px 8px; min-height:44px; gap:5px; }
-#screen-session[data-session-active="true"] .session-add-player-btn strong { font-size:.84rem; }
-#screen-session[data-session-active="true"] .session-add-player-btn .lobby-start-icon { width:17px; height:17px; }
-#screen-session[data-session-active="true"] .session-players-panel { padding:2px 10px; }
-#screen-session[data-session-active="true"] #players-wrap .player-row { min-height:55px; padding:4px 0; gap:8px; }
-#screen-session[data-session-active="true"] #players-wrap .player-name-line { gap:5px; }
-#screen-session[data-session-active="true"] #players-wrap .row-action { min-height:44px; min-width:86px; }
-#screen-session[data-session-active="true"] #players-wrap .player-status { font-weight:500; }
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) #stat-total-chips {
+    grid-row:1; font-variant-numeric:tabular-nums; font-size:clamp(1.35rem,5vw,1.8rem);
+    font-weight:750; line-height:1.13; color:var(--text); overflow-wrap:anywhere;
+}
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-summary-panel .stat-label {
+    text-transform:none; letter-spacing:0; font-size:.76rem; line-height:1.2; color:var(--muted);
+}
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) #session-sync-status,
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) #session-sync-status-detail,
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) #session-money-panel,
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) #session-read-only-hint {grid-column:1 / -1; margin:4px 0;}
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-table-info > summary {
+    display:flex; justify-content:flex-start; margin:0;
+}
+#screen-session .session-table-info summary::-webkit-details-marker {display:none;}
+#screen-session .session-table-info > summary::after {
+    content:"›"; color:var(--muted); font-size:1.15rem; line-height:1;
+}
+#screen-session .session-table-info[open] > summary::after {transform:rotate(90deg);}
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-table-info[open] {
+    padding-bottom:6px;
+}
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-totals-stats,
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-config-stats {
+    display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px;
+    padding:4px 0; min-width:0; border-top:1px solid var(--line);
+}
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-totals-stats .stat,
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-config-stats .stat {
+    flex-direction:column; align-items:flex-start; justify-content:flex-start; gap:2px;
+    padding:0; border:0; background:transparent; min-width:0; font-size:.85rem;
+    font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+#screen-session .session-config-stats .admin-editable-stat {
+    min-height:44px; padding:4px; border:1px solid var(--line);
+}
+
+/* Stable player list. Only a heading and one task-level disclosure sit
+   above it; the quick amount is already shown on every player's button. */
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-quick-actions {
+    display:grid; grid-template-columns:minmax(0,1fr) auto;
+    align-items:center; gap:4px; padding:0 2px; border-radius:0;
+}
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-active-roster-heading {
+    display:flex; align-items:baseline; gap:4px; min-width:0;
+    font-weight:700; font-size:.88rem; flex-wrap:wrap;
+}
+#screen-session .session-active-roster-heading small {font-size:.77rem; color:var(--muted); font-weight:400;}
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-players-panel {
+    border:0; box-shadow:none; padding:0 8px; background:transparent;
+}
+#screen-session .session-roster-columns {display:none!important;}
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) #players-wrap .player-row {
+    display:flex; min-height:56px; padding:4px 0; gap:8px;
+    background:transparent; box-shadow:none; border-radius:0; align-items:center;
+}
+#screen-session #players-wrap .session-player-open {
+    min-width:44px; min-height:44px; width:100%; padding:0;
+    text-align:left; color:var(--text); background:transparent;
+    border:0; border-radius:6px; box-shadow:none; font-size:.98rem;
+    display:grid; gap:3px; align-content:center; overflow-wrap:anywhere;
+    white-space:normal; line-height:1.25;
+}
+#screen-session #players-wrap .session-player-open [data-player-name] { font-weight:650; }
+#screen-session[data-session-status="active"] #players-wrap .session-player-open:hover,
+#screen-session #players-wrap .session-player-open:focus-visible { background:var(--surface-soft); }
+#screen-session #players-wrap .session-player-open:focus-visible,
+#screen-session #players-wrap .session-player-primary:focus-visible {outline:2px solid #e6f4eb; outline-offset:2px;}
+#screen-session #players-wrap .session-player-primary {
+    flex:0 0 auto; min-width:92px; max-width:46%; min-height:44px; height:auto;
+    padding:6px 10px; text-align:center; font-size:1rem;
+    border:1px solid #305d45; border-radius:10px; color:#b9f4d0;
+    font-weight:730; background:#173828; box-shadow:none;
+    white-space:normal; overflow-wrap:anywhere; font-variant-numeric:tabular-nums;
+}
+#screen-session #players-wrap .session-player-primary:not(:disabled):active {
+    background:#29583e; outline:2px solid #b9f4d0; outline-offset:-2px;
+}
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) #players-wrap .inline-stats {
+    font-size:.82rem; gap:3px 8px; line-height:1.3;
+}
+#screen-session[data-session-status="active"] #players-wrap .player-status {
+    font-weight:500;
+}
+#screen-session[data-session-status="active"] #players-wrap .player-row { scroll-margin-block:calc(var(--global-sync-height,0px) + 54px) 65px; }
+
+#screen-session .session-finish-review-btn {
+    padding:9px 14px; min-height:48px; color:var(--text);
+    background:transparent; border:1px solid #626f68; box-shadow:none;
+    font-size:.94rem; font-weight:630; text-align:center;
+}
+#screen-session #session-finish-actions {margin:0;}
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) #operations-panel {
+    border:0; background:none; box-shadow:none; border-radius:0; padding:0 8px;
+}
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) #operations-panel > summary {margin:0; gap:8px;}
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) #operations-panel h3 {
+    font-size:.85rem; text-transform:none; letter-spacing:0; overflow-wrap:anywhere;
+}
+
+/* Player-action sheet: real controls, no gesture required. The form body
+   can scroll within the visual viewport while the close/confirm footer
+   remains accessible, including when the keyboard is present. */
+#modal-root .session-player-sheet {
+    gap:10px; width:min(440px,100%); max-height:100%; min-height:0;
+    background:var(--panel-strong);
+}
+#modal-root .session-player-sheet #modal-title {font-size:1.2rem; overflow-wrap:anywhere;}
+#modal-root .session-player-sheet .modal-fields {gap:8px;}
+#modal-root .session-player-sheet [data-session-sheet-action] {
+    width:100%; min-height:48px; min-width:44px; padding:9px 12px;
+    border-radius:10px; color:var(--text); border:1px solid #41574d;
+    background:#172a21; font-size:1rem; text-align:left;
+    font-weight:630; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; white-space:normal;
+}
+#modal-root .session-player-sheet [data-session-sheet-action="standard"],
+#modal-root .session-player-sheet [data-session-sheet-action="double"] {
+    background:#173828; color:#b9f4d0; border-color:#305d45;
+}
+#modal-root .session-player-sheet [data-session-sheet-action="cashout"] {
+    background:#1b201c; color:var(--text); border-color:#626f68;
+}
+#modal-root .session-player-sheet [data-session-sheet-action]:focus-visible {
+    outline:2px solid #e6f4eb; outline-offset:2px;
+}
+#modal-root .session-player-sheet [data-session-sheet-action]:active {
+    background:#29583e;
+}
 
 @media(max-width:720px){
-    #screen-session[data-session-active="true"] { grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
-    #screen-session[data-session-active="true"] > * { grid-column:1/-1; min-width:0; }
-    #screen-session[data-session-active="true"] #operations-panel:not([open]) { grid-column:1/-1;grid-row:4;padding:0 10px; }
-    #screen-session[data-session-active="true"] #operations-panel:not([open]) summary { gap:4px; margin:0; }
-    #screen-session[data-session-active="true"] #operations-panel:not([open]) h3 { font-size:.75rem; text-transform:none; letter-spacing:0; overflow-wrap:anywhere; }
-    #screen-session[data-session-active="true"] #session-finish-actions { grid-row:5; margin:0; }
-    #screen-session[data-session-active="true"] #operations-panel[open] { grid-row:6; }
+    body[data-screen="session"] .app-header {
+        padding-top:max(4px, env(safe-area-inset-top, 0px)); padding-bottom:4px;
+    }
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) {
+        grid-auto-rows:min-content; gap:5px; padding-bottom:max(8px,env(safe-area-inset-bottom,0px));
+    }
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) > .session-summary-panel {grid-row:1;}
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) > .session-quick-actions {grid-row:2;}
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) > .session-players-panel {grid-row:3;}
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) #operations-panel:not([open]) {grid-row:4;}
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) #session-finish-actions {grid-row:5;}
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]):has(#operations-panel[open]) #session-finish-actions {grid-row:4;}
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) #operations-panel[open] {grid-row:5;}
+    #modal-root:has(.session-player-sheet) {align-items:end; padding:6px 8px max(6px,env(safe-area-inset-bottom,0px));}
+    #modal-root .session-player-sheet {width:100%; border-radius:16px 16px 8px 8px; padding:14px;}
 }
-@media(min-width:1080px){
-    body[data-screen="session"]:has(#screen-session[data-session-active="true"]) .app {width:min(1232px,calc(100vw - 16px));}
-    #screen-session[data-session-active="true"] {
-        grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);
-        grid-auto-rows:min-content; gap:12px 16px; align-items:start;
+@media(min-width:1080px) {
+    body[data-screen="session"]:has(#screen-session[data-session-status="active"]:not([data-conflict="true"])) .app {width:min(1232px,calc(100vw - 16px));}
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) {
+        grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);
+        grid-auto-rows:min-content; gap:8px 16px; align-items:start;
     }
-    #screen-session[data-session-active="true"] .session-summary-panel { grid-column:2;grid-row:1; }
-    #screen-session[data-session-active="true"] .session-quick-actions { grid-column:1;grid-row:1; }
-    #screen-session[data-session-active="true"] .session-action-switch { grid-row:2; }
-    #screen-session[data-session-active="true"] .session-active-roster-heading {font-size:1.1rem;}
-    #screen-session[data-session-active="true"] .session-players-panel { grid-column:1;grid-row:2; padding:7px 12px; }
-    #screen-session[data-session-active="true"] .session-roster-columns {
-        display:grid;grid-template-columns:minmax(0,1fr) 98px;gap:12px;align-items:center;
-        padding:7px 0;color:var(--muted);font-size:.77rem;border-bottom:1px solid var(--line);
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-summary-panel {grid-column:2; grid-row:1; align-self:start;}
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-quick-actions {grid-column:1;grid-row:1;}
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) .session-players-panel {grid-column:1;grid-row:2;}
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) #players-wrap .player-row {min-height:60px; gap:12px;}
+    #screen-session #players-wrap .session-player-primary {min-width:120px;}
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) #session-finish-actions {grid-column:1;grid-row:3;}
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) #operations-panel {
+        grid-column:2; grid-row:2/span 2; min-width:0; max-height:min(680px, calc(100dvh - 180px));
+        overflow:auto; overscroll-behavior:contain; padding:8px 12px;
+        border-left:1px solid var(--line);
     }
-    #screen-session[data-session-active="true"] .session-roster-column-group {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,46%);gap:4px;}
-    #screen-session[data-session-active="true"] .session-roster-column-group>div {display:grid;grid-template-columns:1fr 1fr;gap:8px;text-align:right;}
-    #screen-session[data-session-active="true"] .session-roster-columns>span:last-child {text-align:center;}
-    #screen-session[data-session-active="true"] #players-wrap .player-row { min-height:58px; gap:12px; }
-    #screen-session[data-session-active="true"] #players-wrap .row-action {width:98px;flex:0 0 98px;}
-    #screen-session[data-session-active="true"] #players-wrap .session-roster-amount-label {
-        position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) #operations-wrap .operation-row {padding:5px 0;gap:8px;min-height:54px;}
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) #operations-wrap .row-title {font-size:.85rem;overflow-wrap:anywhere;}
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) #operations-wrap .inline-stats {font-size:.76rem;gap:4px;}
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) #operations-wrap button {font-size:.78rem;padding:6px 9px;}
+    #screen-session[data-session-status="active"]:not([data-conflict="true"]) #operations-panel > p {font-size:.78rem;line-height:1.32;margin:4px 0;}
+}
+#screen-session #players-wrap .session-player-open {
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-start;
+    gap:4px;
+}
+#modal-root .session-player-sheet .session-sheet-actions {
+    display:grid; gap:8px; min-width:0;
+}
+#screen-session .session-table-info:not([open]) > summary::after {transform:none;}
+#screen-session[data-session-status="active"]:not([data-conflict="true"]) #stat-total-chips-card .stat-label {text-align:right;}
+/* If the name and current-table amounts form one button, both lines are
+   part of its 44px target rather than creating a second inactive line. */
+#screen-session #players-wrap .session-player-open:has(.inline-stats) {
+    display:grid; grid-template-columns:minmax(0,1fr);
+    gap:2px; min-height:44px;
+}
+#screen-session #players-wrap .session-player-open:has(.inline-stats) .row-title {
+    align-items:center;
+}
+#screen-session #players-wrap .session-player-open:has(.inline-stats) .inline-stats {
+    display:flex; text-align:left; flex-wrap:wrap;
+    font-weight:400;
+}
+#modal-root .session-player-sheet #modal-description,
+#modal-root .modal .modal-fields #modal-description {white-space:pre-line;}
+#screen-session #players-wrap .session-player-fields {
+    min-width:0; display:grid; gap:3px;
+}
+#screen-session #players-wrap .session-player-chevron {
+    color:var(--muted); font-size:1.04rem; line-height:1;
+}
+@media(max-width:720px) {
+    body[data-screen="session"]:has(#modal-root:not([hidden])) #page-notice {
+        top:calc(max(8px, env(safe-area-inset-top, 0px)) + 48px);
+        bottom:auto;
     }
-    #screen-session[data-session-active="true"] #players-wrap .session-roster-amount {font-size:.93rem;color:var(--text);font-weight:550;overflow-wrap:anywhere;}
-    #screen-session[data-session-active="true"] #players-wrap .row-main {
-        display:grid; grid-template-columns:minmax(0,1fr) minmax(0,46%); align-items:center;
-    }
-    #screen-session[data-session-active="true"] #players-wrap .inline-stats {
-        display:grid; grid-template-columns:1fr 1fr; gap:2px 8px; text-align:right;
-        font-variant-numeric:tabular-nums; font-size:.81rem;
-    }
-    #screen-session[data-session-active="true"] #players-wrap [data-player-profit],
-    #screen-session[data-session-active="true"] #players-wrap [data-player-pending] { grid-column:1/-1;}
-    #screen-session[data-session-active="true"] #session-finish-actions { grid-column:1;grid-row:3;margin:0;}
-    #screen-session[data-session-active="true"] #operations-panel {
-        grid-column:2; grid-row:2/span 3; min-width:0; max-height: min(680px, calc(100dvh - 220px));
-        overflow:auto; overscroll-behavior:contain; padding:10px 12px;
-    }
-    #screen-session[data-session-active="true"] #operations-wrap .operation-row { padding:5px 0;gap:8px; min-height:54px; }
-    #screen-session[data-session-active="true"] #operations-wrap .row-title { font-size:.85rem; overflow-wrap:anywhere; }
-    #screen-session[data-session-active="true"] #operations-wrap .inline-stats { font-size:.76rem; gap:4px; }
-    #screen-session[data-session-active="true"] #operations-wrap button { font-size:.78rem;padding:6px 9px; }
-    #screen-session[data-session-active="true"] #operations-panel > p { font-size:.78rem;line-height:1.32;margin:4px 0; }
-    #screen-session[data-session-active="true"] #session-delete-admin-panel {grid-column:1;grid-row:4;}
+}
+@media(forced-colors:active) {
+    #screen-session #players-wrap .session-player-primary {border:1px solid ButtonText;}
+}
+
+/* A clean sync strip can disappear while a finger is down. Preserve only
+   its current geometry until that pointer's click/cancel resolves. Newly
+   arriving, larger warnings are never hidden by this temporary hold. */
+body[data-table-gesture-hold="true"] [data-table-gesture-element="true"] {
+    min-height: var(--table-gesture-height);
+}
+body[data-table-gesture-hold="true"] #global-sync-bar[data-table-gesture-element="true"][hidden],
+body[data-table-gesture-hold="true"] #session-sync-status[data-table-gesture-element="true"][hidden],
+body[data-table-gesture-hold="true"] #session-sync-status-detail[data-table-gesture-element="true"][hidden] {
+    display:block!important; visibility:hidden; pointer-events:none;
+}
+body[data-table-gesture-hold="true"]:has(#global-sync-bar[data-compact="true"]) #screen-session #session-sync-status[data-table-gesture-element="true"][data-sync-status="online_fresh"]:not(:has(button:not([hidden]))) {
+    display:flex!important;visibility:hidden;pointer-events:none;
+}
+
+/* Table connection warnings occupy the existing sticky roster heading,
+   never a new layout row. The same detailed recovery controls live in an
+   explicitly opened dialog while the table remains writable. */
+#screen-session[data-connection-compact="true"] .session-quick-actions {
+    grid-template-columns:minmax(0,1fr) minmax(0,auto) 44px;
+    min-height:44px;
+    top:env(safe-area-inset-top,0px);
+}
+#screen-session[data-connection-compact="true"] .session-actions-more {grid-column:3;}
+#screen-session[data-connection-compact="true"] .session-sync-summary-btn {
+    grid-column:2; grid-row:1; min-height:44px; height:44px; min-width:44px;
+    max-width:min(162px,48vw); padding:3px 7px; color:#ffdfaa;
+    background:transparent; border:1px solid #6c5735; border-radius:8px;
+    font-size:.78rem; line-height:1.15; font-weight:650; white-space:normal;
+    overflow-wrap:anywhere; text-align:center; box-shadow:none;
+}
+#screen-session[data-connection-compact="true"] .session-sync-summary-btn[data-connection-severity="retry"] {
+    color:#ffb1a5; border-color:#82544b;
+}
+#screen-session .session-sync-summary-btn:focus-visible {outline:2px solid #e6f4eb;outline-offset:2px;}
+#screen-session[data-connection-compact="true"] #players-wrap .player-row {
+    scroll-margin-block:54px 108px;
+}
+#screen-session[data-session-status="active"] #players-wrap .player-row:hover {
+    transform:none;
+}
+/* "Saving"/"Saved" or larger explicit nominals must not resize the left
+   name target. Both labels and full accessible names remain intact. */
+#screen-session[data-session-status="active"] #players-wrap .session-player-primary {
+    flex:0 0 clamp(104px,30vw,126px); width:clamp(104px,30vw,126px);
+    min-width:104px; max-width:45%; height:48px; min-height:48px;
+    font-size:.94rem; line-height:1.12; padding:4px 6px;
+}
+#session-connection-dialog {
+    width:min(440px,calc(100% - 16px)); max-width:100%;
+    max-height:calc(100dvh - max(16px,calc(env(safe-area-inset-top,0px) + env(safe-area-inset-bottom,0px))));
+    color:var(--text); background:#101a15; border:1px solid #485c51;
+    border-radius:14px; padding:14px; box-shadow:var(--shadow);
+    flex-direction:column; gap:10px; overflow:hidden;
+}
+#session-connection-dialog[open] {display:flex;}
+#session-connection-dialog::backdrop {background:rgba(0,3,2,.75);}
+#session-connection-dialog .session-connection-header {
+    display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; gap:8px;
+}
+#session-connection-dialog .session-connection-header h2 {
+    margin:0; color:var(--text); font-family:inherit;font-weight:650;font-size:1.08rem;line-height:1.2;
+    min-width:0; overflow-wrap:anywhere;
+}
+#session-connection-dialog .session-connection-header form {margin:0;}
+#session-connection-dialog button {min-width:44px;min-height:44px;white-space:normal;overflow-wrap:anywhere;}
+#session-connection-content {
+    display:grid; gap:8px; overflow-y:auto; overscroll-behavior:contain;
+    min-height:0; min-width:0;
+}
+#session-connection-content #global-sync-bar {position:static;z-index:auto;margin:0;}
+#session-connection-content #session-sync-status,
+#session-connection-content #session-sync-status-detail,
+#session-connection-content #workspace-game-time-note {margin:0;overflow-wrap:anywhere;}
+#session-connection-content .session-status-row:not(:has(.session-status[data-pending="true"],button:not([hidden]))) {display:none;}
+#session-connection-restored {margin:0;color:#b9f4d0;}
+@media(max-width:720px) {
+    #session-connection-dialog {margin:auto auto max(8px,env(safe-area-inset-bottom,0px));}
 }

@@ -12,18 +12,18 @@ import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 
 const web = fileURLToPath(new URL("../web/", import.meta.url));
-const ids={active:"1330ca69-a27a-4f48-984e-09cfea725d21",finished:"1330ca69-a27a-4f48-984e-09cfea725d22",empty:"1330ca69-a27a-4f48-984e-09cfea725d23",stress:"1330ca69-a27a-4f48-984e-09cfea725d24"};
+const ids={live:"1330ca69-a27a-4f48-984e-09cfea725d25",active:"1330ca69-a27a-4f48-984e-09cfea725d21",finished:"1330ca69-a27a-4f48-984e-09cfea725d22",empty:"1330ca69-a27a-4f48-984e-09cfea725d23",stress:"1330ca69-a27a-4f48-984e-09cfea725d24"};
 const names=["Алексей","Борис","Владимир","Геннадий","Дмитрий","Евгений","Константин"];
 const longName="СинтетическоеСверхдлинноеИмяИгрокаБезПробелов".repeat(2);
 const players=(key)=>key==="empty"?[]:names.map((name,i)=>{
   const buy=key==="stress"?123456789:5000;
-  const cash=key==="finished"?[2000,11000,5000,5000,5000,4000,3000][i]:0;
+  const cash=key==="live"?[0,6500,5000,0,0,0,0][i]:key==="finished"?[2000,11000,5000,5000,5000,4000,3000][i]:0;
   const n=key==="stress"&&i===0?longName:name;
-  return {player_id:"8bb7e35e-0e61-47d9-95cc-22d65b26860"+i,name:n,player_name:n,in_game:key!=="finished",buy_in:buy,cash_out:cash,profit_money:cash-buy,profit_chips:cash-buy,sessions_count:1};
+  return {player_id:"8bb7e35e-0e61-47d9-95cc-22d65b26860"+i,name:n,player_name:n,rank:key==="live"?{code:"shark",label:"Акула"}:undefined,in_game:key!=="finished"&&!cash,buy_in:buy,cash_out:cash,profit_money:cash-buy,profit_chips:cash-buy,sessions_count:1};
 });
 function fixture(key) {
   const p=players(key), done=key==="finished", total_buy_in=p.reduce((s,x)=>s+x.buy_in,0),total_cash_out=p.reduce((s,x)=>s+x.cash_out,0);
-  return {session:{session_id:ids[key],status:done?"finished":"active",chip_rate:1,big_blind:100,currency:"RUB",total_buy_in,total_cash_out,total_chips:total_buy_in-total_cash_out,created_at:"2026-01-01T10:00:00Z",finished_at:done?"2026-01-01T13:00:00Z":undefined,can_mutate:true},
+  return {session:{session_id:ids[key],status:done?"finished":"active",chip_rate:key==="live"?10:1,big_blind:100,currency:"RUB",total_buy_in,total_cash_out,total_chips:total_buy_in-total_cash_out,created_at:"2026-01-01T10:00:00Z",finished_at:done?"2026-01-01T13:00:00Z":undefined,can_mutate:true},
     players:p,operations:p.map((x,i)=>({id:"9330ca69-a27a-4f48-984e-09cfea725d2"+i,type:"buy_in",player_id:x.player_id,chips:x.buy_in,created_at:"2026-01-01T10:0"+i+":00Z"})).reverse()};
 }
 const sessions=Object.fromEntries(Object.keys(ids).map(k=>[ids[k],fixture(k)]));
@@ -135,7 +135,7 @@ async function navigate(t,path,condition,label){
 const rows=key=>`(async()=>{const s=${stateExpr};return s.authChecked&&s.session?.id===${JSON.stringify(ids[key])}&&s.sessionDataSource==="server"&&s.localRuntimeStatus==="available"&&document.querySelectorAll("#players-wrap .player-row").length===${players(key).length};})()`;
 const activeButtons='#screen-session button,#screen-session summary,#global-sync-bar button';
 async function countRows(t){
-  return evalJS(t,`(()=>{const v=${visibility};const rects=[...document.querySelectorAll('.app-header,#global-sync-bar,.session-quick-actions')].filter(v).map(e=>e.getBoundingClientRect());const floor=Math.max(0,...rects.map(r=>r.bottom));const cards=[...document.querySelectorAll('#players-wrap .player-row')].filter(v).map(e=>e.getBoundingClientRect());return {floor,rows:cards.map(r=>[Math.round(r.top),Math.round(r.bottom)]),visible:cards.filter(r=>r.top>=floor-1&&r.bottom<=innerHeight+1&&r.left>=-1&&r.right<=innerWidth+1).length,height:innerHeight}})()`);
+  return evalJS(t,`(()=>{const v=${visibility};const rects=[...document.querySelectorAll('.app-header,#global-sync-bar,.session-quick-actions')].filter(v).map(e=>e.getBoundingClientRect());const floor=Math.max(0,...rects.map(r=>r.bottom));const limit=innerHeight;const cards=[...document.querySelectorAll('#players-wrap .player-row')].filter(v).map(e=>e.getBoundingClientRect());return {floor,limit,rows:cards.map(r=>[Math.round(r.top),Math.round(r.bottom)]),visible:cards.filter(r=>r.top>=floor-1&&r.bottom<=limit+1&&r.left>=-1&&r.right<=innerWidth+1).length,height:innerHeight}})()`);
 }
 async function touchTargets(t,selector=activeButtons){
   const bad=await evalJS(t,`(()=>{const v=${visibility};return [...document.querySelectorAll(${JSON.stringify(selector)})].filter(v).map(e=>{const r=e.getBoundingClientRect();return {name:e.id||e.getAttribute('aria-label')||e.textContent.trim().slice(0,80),w:Math.round(r.width*10)/10,h:Math.round(r.height*10)/10}}).filter(x=>Math.min(x.w,x.h)<43.9)})()`);
@@ -150,14 +150,26 @@ async function noDuplicateId(t){
 async function dialogNoBusy(t,trigger){
   assert.equal(await evalJS(t,`(()=>{const e=document.querySelector(${JSON.stringify(trigger)});return e?.getAttribute("aria-busy")==="true"||e?.dataset.loading==="true"||e?.classList.contains("is-loading")||document.querySelector("#modal-root")?.dataset.submitting==="true"})()`),false,"pre-confirmation modal must not show request-in-progress");
 }
+const playerTrigger='[data-session-open-player]';
+const openPlayer=async t=>{await tap(t,playerTrigger);await until(t,'!!document.querySelector(".session-player-sheet")',"player sheet");};
+const enterAmount=(t,value)=>evalJS(t,`(()=>{const e=document.querySelector('#modal-form input[name=chips]');e.value=${JSON.stringify(String(value))};e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
 try {
   const device=await tab("/session/"+ids.active);
   await until(device,rows("active"),"active fixture seven players");
   await until(device,`(async()=>{const s=${stateExpr};return s.replayIdentityVerified===true})()`,"offline grant initialized");
   await metrics(device,390,844);
+  // Explicit configuration is local preference, not a financial operation.
+  await tap(device,"#session-actions-more > summary");
+  await until(device,'document.querySelector("#session-actions-more").open',"table actions expanded");
+  await tap(device,"#session-buy-in-default-btn");
+  await until(device,'!!document.querySelector("#modal-form input[name=chips]")',"standard setup");
+  await enterAmount(device,5000);
+  await tap(device,"#modal-confirm-btn");
+  await until(device,'document.querySelector("#modal-root").hidden',"standard saved");
+  assert.equal(posts,0);
   await check("390×844: all seven player cards fully visible, unobscured by sticky actions",async()=>{const r=await countRows(device);assert.equal(r.visible,7,JSON.stringify(r));return JSON.stringify(r.rows)});
   await check("390: minimum 44px active controls; no horizontal page overflow",async()=>{await touchTargets(device);await noOverflow(device);});
-  await check("healthy active game hides informational synchronization bars",async()=>{const shown=await evalJS(device,`(()=>{const v=${visibility};return ["#global-sync-bar","#session-sync-status","#session-sync-status-detail"].filter(s=>v(document.querySelector(s)))})()`);assert.deepEqual(shown,[]);});
+  await check("healthy active game hides informational synchronization bars",async()=>{const shown=await evalJS(device,`(()=>{const v=${visibility};return ["#global-sync-bar","#session-sync-status","#session-sync-status-detail","#session-sync-summary-btn"].filter(s=>v(document.querySelector(s)))})()`);assert.deepEqual(shown,[]);});
   await check("active game has no separate calculations CTA",async()=>{const shown=await evalJS(device,`(()=>{const v=${visibility};return v(document.getElementById("session-open-results-btn"))})()`);assert.equal(shown,false);});
   await metrics(device,375,667);
   await check("375×667: six fully visible players",async()=>{const r=await countRows(device);assert.ok(r.visible>=6,JSON.stringify(r));return JSON.stringify(r.rows)});
@@ -168,26 +180,36 @@ try {
     assert.ok(layout.sides.some(r=>(r.right<=layout.p.left+2||r.left>=layout.p.right-2)&&Math.min(r.bottom,layout.p.bottom)>Math.max(r.top,layout.p.top)),JSON.stringify(layout));await noDuplicateId(device);await noOverflow(device);
   });
   await metrics(device,390,844);
-  await check("forced-colors mode selected semantics and non-colour-only marker",async()=>{
+  await check("forced-colors actions distinguish amounts, other value and cashout without hue",async()=>{
     await cdp("Emulation.setEmulatedMedia",{features:[{name:"forced-colors",value:"active"}]},device);
     try {
       assert.equal(await evalJS(device,"matchMedia('(forced-colors: active)').matches"),true);
-      await tap(device,"#session-action-mode-cash-out");
-      const marker=await evalJS(device,`(()=>{const selected=document.querySelector('#session-action-mode-cash-out'),other=document.querySelector('#session-action-mode-rebuy');const sig=e=>{const s=getComputedStyle(e),b=getComputedStyle(e,'::before'),a=getComputedStyle(e,'::after');return [s.borderTopWidth,s.borderBottomWidth,s.borderLeftWidth,s.borderRightWidth,s.borderTopStyle,s.borderBottomStyle,s.outlineStyle,s.outlineWidth,s.fontWeight,b.content,a.content,[...e.querySelectorAll('svg,img,[aria-hidden=true],.mode-check')].filter(n=>n.getClientRects().length&&getComputedStyle(n).display!=="none"&&getComputedStyle(n).visibility!=="hidden").map(n=>n.textContent||n.outerHTML).join("|")]};return {aria:[selected.getAttribute('aria-pressed'),other.getAttribute('aria-pressed')],selected:sig(selected),other:sig(other)}})()`);
-      assert.deepEqual(marker.aria,["true","false"]);assert.notDeepEqual(marker.selected,marker.other,"selected mode must have shape, outline, border, weight or explicit icon marker even without colors");
+      await openPlayer(device);
+      const data=await evalJS(device,`(()=>{const v=${visibility},actions=[...document.querySelectorAll(".session-player-sheet [data-session-sheet-action]")].filter(v);return {labels:Object.fromEntries(actions.map(e=>[e.dataset.sessionSheetAction,e.innerText.trim()])),globalMode:[...document.querySelectorAll("[data-session-action-mode]")].some(v)}})()`);
+      assert.equal(data.globalMode,false);
+      assert.ok(["cashout","double","other","standard"].every(key=>key in data.labels));
+      assert.ok(Object.values(data.labels).every(Boolean)&&new Set(Object.values(data.labels)).size===Object.keys(data.labels).length);
+      assert.match(data.labels.standard,/5[\s\u00a0]000/);
+      assert.match(data.labels.double,/10[\s\u00a0]000/);
+      assert.match(data.labels.cashout,/к[эе]ш.?аут|вывести/i);
+      await touchTargets(device,'.session-player-sheet button');
+      await tap(device,"#modal-cancel-btn");
+      await until(device,'document.querySelector("#modal-root").hidden',"player sheet closed");
+      await delay(350); // subsequent preview represents a separate gesture
     } finally {await cdp("Emulation.setEmulatedMedia",{features:[]},device);}
   });
   await check("confirmation preview is not a request, cancel emits no writes",async()=>{
-    const before=posts, trigger='#players-wrap .cash-out-action:not([hidden])';
-    await tap(device,"#session-action-mode-cash-out"); await tap(device,trigger);
-    await until(device,'!!document.querySelector("#modal-confirm-btn")',"cash-out preview");
+    const before=posts, trigger=playerTrigger;
+    await openPlayer(device);await tap(device,'[data-session-sheet-action="cashout"]');
+    await until(device,'!!document.querySelector("#modal-form input[name=chips]")',"cash-out preview");
+    assert.equal(await evalJS(device,'document.querySelector("#modal-form input[name=chips]").value'),"");
     try {await dialogNoBusy(device,trigger);await touchTargets(device,'#modal-root button');assert.equal(posts,before);}
     finally{await tap(device,"#modal-cancel-btn");await until(device,'document.getElementById("modal-root").hidden',"cancel dismissed");}
     assert.equal(posts,before);assert.equal(await evalJS(device,`(async()=>{const s=${stateExpr};return s.sessionPendingCount})()`),0);
   });
   await navigate(device,"/session/"+ids.finished,rows("finished"),"finished seven with nonzero result");
   await check("finished game: 35000 total contributions and withdrawals, 0 remaining but nonzero balances",async()=>{
-    const data=await evalJS(device,`(()=>{const v=${visibility};return {counts:[...document.querySelectorAll('#stat-buy-in,#stat-cash-out')].filter(v).map(e=>e.innerText),profits:[...document.querySelectorAll('#session-finished-preview .settlement-balance-row')].filter(v).map(e=>{const amount=e.querySelector('strong');return {name:e.querySelector('span').innerText,amount:amount.innerText,tone:amount.className}}),mutations:[...document.querySelectorAll('#players-wrap .row-action,#session-add-player-btn,#finish-session-btn')].filter(v).length}})()`);
+    const data=await evalJS(device,`(()=>{const v=${visibility};return {counts:[...document.querySelectorAll('#stat-buy-in,#stat-cash-out')].filter(v).map(e=>e.innerText),profits:[...document.querySelectorAll('#session-finished-preview .settlement-balance-row')].filter(v).map(e=>{const amount=e.querySelector('strong');return {name:e.querySelector('span').innerText,amount:amount.innerText,tone:amount.className}}),mutations:[...document.querySelectorAll('#players-wrap [data-session-quick-buy-player],#players-wrap [data-session-open-player],#session-add-player-btn,#finish-session-btn')].filter(v).length}})()`);
     assert.deepEqual(data.counts.map(digits),["35000","35000"]);assert.equal(data.mutations,0);
     assert.equal(data.profits.length,7,JSON.stringify(data));
     const moneyText=s=>s.replace(/\s+/g,'').replace(/₽$/,'').replace('−','-');
@@ -201,11 +223,11 @@ try {
     if(summary.remainder){assert.equal(digits(summary.remainder),"0");assert.ok(summary.heroSize>=summary.remainderSize*1.35,JSON.stringify(summary));assert.equal(summary.warn,false);assert.equal(summary.clear,false);}
     return JSON.stringify(summary);
   });
-  await check("finished game shows inline settlement, no separate calculations CTA",async()=>{const data=await evalJS(device,`(()=>{const v=${visibility};return{cta:v(document.getElementById("session-open-results-btn")),panel:v(document.querySelector("#session-finished-preview"))||v(document.querySelector("#session-settlement-panel")),transfers:[...document.querySelectorAll("#session-finished-preview .settlement-transfer-row,#settlement-wrap .settlement-transfer-row")].filter(v).length}})()`);assert.equal(data.cta,false);assert.equal(data.panel,true);assert.ok(data.transfers>=1);await noDuplicateId(device);});
-  await navigate(device,"/session/"+ids.finished+"/results",`(async()=>{const s=${stateExpr};return ["results","session"].includes(document.body.dataset.screen)&&s.session?.id===${JSON.stringify(ids.finished)}&&s.sessionDataSource==="server"&&!!document.querySelector('#settlement-wrap .settlement-transfer-row')})()`,"finished settlement results");
-  await check("settlement is a suggested calculation, not actual paid transfer; values remain visible",async()=>{
-    const data=await evalJS(device,`(()=>{const v=${visibility};const panel=document.querySelector('#session-settlement-panel');return {text:panel.innerText,transfers:[...panel.querySelectorAll('.settlement-transfer-row')].filter(v).map(e=>e.innerText),paymentButtons:[...panel.querySelectorAll('button')].filter(v).filter(e=>/оплатить|погасить|pay now|mark paid/i.test(e.innerText)).length}})()`);
-    assert.match(data.text,/рекомендац|предлага|suggest|recommend/i);assert.match(data.text,/фактическ.*платеж|не.*оплат|actual payments|not.*paid/i);assert.ok(data.transfers.length>=1);assert.equal(data.paymentButtons,0);await noOverflow(device);
+  await check("finished game shows inline player results, no separate calculations CTA or proposed transfers",async()=>{const data=await evalJS(device,`(()=>{const v=${visibility};return{cta:v(document.getElementById("session-open-results-btn")),panel:v(document.querySelector("#session-finished-preview"))||v(document.querySelector("#session-settlement-panel")),transfers:[...document.querySelectorAll("#session-finished-preview .settlement-transfer-row,#settlement-wrap .settlement-transfer-row")].filter(v).length,archive:v(document.querySelector("#session-historical-transfers")),roster:v(document.getElementById("finished-roster-details")),text:document.querySelector("#screen-session").innerText}})()`);assert.equal(data.cta,false);assert.equal(data.panel,true);assert.equal(data.transfers,0);assert.equal(data.archive,false);assert.equal(data.roster,false);assert.doesNotMatch(data.text,/Предлагаемые переводы|Подробнее о расчёте и архив|Ранее сохранённые переводы|Подробности по игрокам|Suggested transfers|Calculation details and archive|Previously saved transfers|Player details/);await noDuplicateId(device);});
+  await navigate(device,"/session/"+ids.finished+"/results",`(async()=>{const s=${stateExpr};return ["results","session"].includes(document.body.dataset.screen)&&s.session?.id===${JSON.stringify(ids.finished)}&&s.sessionDataSource==="server"&&document.querySelectorAll('#settlement-wrap .settlement-balance-row').length===7})()`,"finished settlement results");
+  await check("results route retains all player amounts but not suggested transfers",async()=>{
+    const data=await evalJS(device,`(()=>{const v=${visibility};const panel=document.querySelector('#session-settlement-panel');return {text:panel.innerText,rows:panel.querySelectorAll('.settlement-balance-row').length,transfers:panel.querySelectorAll('.settlement-transfer-row,.settlement-transfer-note').length,paymentButtons:[...panel.querySelectorAll('button')].filter(v).filter(e=>/оплатить|погасить|pay now|mark paid/i.test(e.innerText)).length}})()`);
+    assert.equal(data.rows,7);assert.equal(data.transfers,0);assert.equal(data.paymentButtons,0);assert.doesNotMatch(data.text,/Предлагаемые переводы|Suggested transfers/);await noOverflow(device);
   });
   await navigate(device,"/players/stats",`(async()=>{const s=${stateExpr};return document.body.dataset.screen==="players-stats"&&s.playersStatsRows?.length===7&&s.playersStatsViewStatus==="fresh"})()`,"statistics with long name and large values");
   await metrics(device,768,1024,false);
@@ -251,6 +273,23 @@ try {
       const stale=await evalJS(device,`(async()=>{const s=${stateExpr},e=document.querySelector('#lobby-cache-status');return{status:s.lobbyViewStatus,ids:s.overviewSessionPageItems.map(x=>x.session_id),hidden:e.hidden,retry:!!e.querySelector('button')}})()`);assert.deepEqual(stale,{status:"cached",ids:before,hidden:false,retry:true});
     } finally {viewFailure=false;}
   });
+  await navigate(device,"/session/"+ids.live,rows("live"),"partial cash-outs at ten chips per ruble");
+  await check("active ranks, statuses and signed cash balances follow the game rate",async()=>{
+    const result=await evalJS(device,`(()=>{
+      const v=${visibility};
+      return [...document.querySelectorAll('#players-wrap .player-row')].slice(0,3).map(row=>{
+        const money=row.querySelector('[data-player-profit]');
+        const status=row.querySelector('[data-player-status]');
+        return [v(row.querySelector('.player-rank-shark')),v(status),status.classList.contains('in-game'),v(money),money.className,money.textContent.replaceAll(' ','').replaceAll(' ','')];
+      });
+    })()`);
+    assert.deepEqual(result,[
+      [true,true,true,true,"profit-negative","−500₽"],
+      [true,true,false,true,"profit-positive","+150₽"],
+      [true,true,false,true,"profit-neutral","0₽"]
+    ]);
+    await noOverflow(device);
+  });
   await navigate(device,"/session/"+ids.empty,rows("empty"),"empty active fixture");
   await check("empty game: no phantom rows, add-player enabled, zero remainder genuine",async()=>{
     assert.equal(await evalJS(device,`(()=>{const v=${visibility};const e=document.querySelector('#session-add-player-btn');return v(e)&&!e.disabled&&document.querySelectorAll('#players-wrap .player-row').length===0})()`),true);
@@ -258,7 +297,7 @@ try {
   });
   await navigate(device,"/session/"+ids.stress,rows("stress"),"long-name large-sum game");
   await check("stress: very long name and 864197523 chips do not overlap action targets",async()=>{
-    const data=await evalJS(device,`(()=>{const v=${visibility};return [...document.querySelectorAll('#players-wrap .player-row')].filter(v).map(row=>{const r=row.getBoundingClientRect(),a=[...row.querySelectorAll('.row-action')].find(v),main=row.querySelector('.row-main')?.getBoundingClientRect(),q=a?.getBoundingClientRect();return {name:row.querySelector('[data-player-name]')?.textContent.length||0,box:[r.left,r.right],overlap:!!(q&&main&&main.right>q.left+1&&main.bottom>q.top&&main.top<q.bottom),target:q?Math.min(q.width,q.height):0}})})()`);
+    const data=await evalJS(device,`(()=>{const v=${visibility};return [...document.querySelectorAll('#players-wrap .player-row')].filter(v).map(row=>{const r=row.getBoundingClientRect(),a=[...row.querySelectorAll('[data-session-quick-buy-player]')].find(v),main=row.querySelector('.row-main')?.getBoundingClientRect(),q=a?.getBoundingClientRect();return {name:row.querySelector('[data-player-name], [data-session-open-player]')?.textContent.length||0,box:[r.left,r.right],overlap:!!(q&&main&&main.right>q.left+1&&main.bottom>q.top&&main.top<q.bottom),target:q?Math.min(q.width,q.height):0}})})()`);
     assert.equal(data.length,7);assert.ok(data.some(x=>x.name>=longName.length));assert.ok(data.every(x=>!x.overlap&&x.target>=43.9&&x.box[0]>=-1&&x.box[1]<=391),JSON.stringify(data));assert.equal(digits(await evalJS(device,"document.getElementById('stat-total-chips').innerText")),"864197523");await noOverflow(device);
   });
   // Use the ordinary durable write path while Chromium is truly offline. No
@@ -270,15 +309,28 @@ try {
     await evalJS(device,`document.getElementById('operations-panel').open=true`);
     await cdp("Network.emulateNetworkConditions",{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0},device);
     await until(device,"navigator.onLine===false","actually offline");
-    await until(device,`(()=>{const v=${visibility};return v(document.querySelector('#global-sync-bar'))||v(document.querySelector('#session-sync-status'))||v(document.querySelector('#session-sync-status-detail'))})()`,"actionable offline warning remains visible");
-    const selector='#players-wrap .rebuy-action:not([hidden])';
-    await tap(device,"#session-action-mode-rebuy");await tap(device,selector);
-    await until(device,'!!document.querySelector("#modal-confirm-btn")',"offline buy-in preview");
+    await until(device,`(()=>{const v=${visibility};return v(document.querySelector('#session-sync-summary-btn'))})()`,"actionable offline warning remains visible");
+    await tap(device,"#session-sync-summary-btn");
+    await until(device,'document.querySelector("#session-connection-dialog").open',"offline details reachable");
+    assert.equal(await evalJS(device,`(()=>{const v=${visibility};return v(document.querySelector("#global-sync-bar"))})()`),true);
+    await tap(device,"#session-connection-close");
+    await until(device,'!document.querySelector("#session-connection-dialog").open',"offline details closed");
+    await delay(350);
+    await openPlayer(device);
+    await tap(device,'[data-session-sheet-action="other"]');
+    await until(device,'!!document.querySelector("#modal-form input[name=chips]")',"offline custom buy-in preview");
+    await enterAmount(device,5000);
+    // Deliberate typed confirmation follows the short sheet click-through
+    // guard. The separate quick-table test exercises the actual rapid taps.
+    await delay(350);
     await evalJS(device,`window.__submitEvidence=[];new MutationObserver(records=>{for(const r of records){if(r.attributeName==='data-submitting')window.__submitEvidence.push({old:r.oldValue,now:r.target.dataset.submitting});}}).observe(document.querySelector('#modal-root'),{attributes:true,attributeOldValue:true,attributeFilter:['data-submitting']})`);
     await tap(device,"#modal-confirm-btn");
     await until(device,`(async()=>{const s=${stateExpr};return s.sessionPendingCount===1&&s.session?.totalChips===40000&&document.getElementById('modal-root').hidden})()`,"one durable local command");
     assert.ok(await evalJS(device,"window.__submitEvidence.length>0"),"confirmed action should expose submission state");
+    await tap(device,"#session-sync-summary-btn");
+    await until(device,'document.querySelector("#session-connection-dialog").open',"pending detailed state reachable");
     const evidence=await evalJS(device,`(()=>{const v=${visibility};const p=document.getElementById('operations-panel');return{open:p.open,pending:v(document.querySelector('#global-sync-bar'))&&document.getElementById('global-sync-bar').innerText,indicator:document.querySelector('#session-sync-status').dataset.syncStatus,row:!!p.querySelector('.operation-pending,.operation-sync-label')}})()`);
+    await tap(device,"#session-connection-close");
     assert.equal(evidence.open,true);assert.match(evidence.pending,/1/);assert.match(evidence.indicator,/offline_pending/);assert.ok(evidence.row);assert.equal(posts,before);
   });
   await check("all scenarios synthetic only, no server writes or uncaught exceptions",()=>{assert.equal(posts,0);assert.ok(reads>0);assert.deepEqual(exceptions,[]);});

@@ -377,3 +377,54 @@ test("exposes durable blocked error details for sync diagnostics", async () => {
   assert.equal((await database.listPendingCommands("other")).length, 1);
   assert.equal((await database.listSessionProjectionCommands("session-1"))[0].status,"conflict");
 });
+
+test("only an intact changed snapshot yields a retryable revision conflict before any outbox write", async () => {
+  const factory = new FakeIndexedDBFactory();
+  const database = client(factory, "durable-rebase");
+  await database.writeServerSnapshot(snapshot("session-1", 2));
+  await assert.rejects(
+    database.writeProjectedSnapshotWithCommand(snapshot("session-1", 2), command(1), undefined, 1),
+    {code: "session_revision_changed"},
+  );
+  assert.equal((await database.readSessionSnapshot("session-1")).local_revision, 2);
+  assert.deepEqual(await database.listPendingCommands("session-1"), []);
+  await assert.rejects(
+    database.writeLocalSessionBatch(snapshot("session-1", 2), [command(1)], 1),
+    {code: "session_revision_changed"},
+  );
+  assert.deepEqual(await database.listPendingCommands("session-1"), []);
+  await assert.rejects(
+    database.writeProjectedSnapshotWithCommand(snapshot("missing", 2), command(2,{session_id:"missing"}), undefined, 1),
+    error=>error.code!=="session_revision_changed" && /Session changed/.test(error.message),
+  );
+  factory.seed("durable-rebase","session_snapshots",{
+    ...snapshot("corrupt",2),players:"invalid",
+  });
+  await assert.rejects(
+    database.writeLocalSessionBatch(snapshot("corrupt",3),[command(2,{session_id:"corrupt"})],2),
+    error=>error.code!=="session_revision_changed" && /revision changed/.test(error.message),
+  );
+  assert.equal(await database.readSessionSnapshot("corrupt"),null);
+  assert.deepEqual(await database.listPendingCommands("corrupt"),[]);
+  await database.writeProjectedSnapshotWithCommand(snapshot("session-1", 3), command(1), undefined, 2);
+  await assert.rejects(
+    database.writeProjectedSnapshotWithCommand(snapshot("session-1", 4), command(1), undefined, 2),
+    error=>error.code!=="session_revision_changed" && /already exists/.test(error.message),
+  );
+  await assert.rejects(
+    database.writeLocalSessionBatch(snapshot("session-1", 4), [command(1)], 2),
+    error=>error.code!=="session_revision_changed" && /Duplicate/.test(error.message),
+  );
+  const claimed = await database.claimNextReplayCommand({now:"2026-08-04T03:00:00.000Z",leaseTimeoutMs:30_000});
+  await database.blockOutboxCommand({
+    requestId:"request-1",expectedDispatchCount:claimed.command.dispatch_count,
+    expectedLastAttemptAt:claimed.command.last_attempt_at,attempts:1,
+    lastAttemptAt:"2026-08-04T03:00:01.000Z",errorKind:"domain",
+    errorDetails:{status:409,code:"session_not_active"},conflict:true,
+  });
+  await assert.rejects(
+    database.writeLocalSessionBatch(snapshot("session-1",4),[command(2)],2),
+    {code:"session_queue_frozen"},
+  );
+  assert.equal((await database.listSessionProjectionCommands("session-1")).length,1);
+});

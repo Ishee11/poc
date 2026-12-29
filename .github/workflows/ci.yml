@@ -72,21 +72,23 @@ jobs:
           node-version: "22"
 
       - name: Run web checks
-        run: node scripts/check-web.mjs
+        run: |
+          node scripts/check-web.mjs
+          bash scripts/e2e/test-wait-fixture-ready.sh
 
       - name: Browser offline lifecycle and conflict regression
         shell: bash
         run: |
           export CHROME_BIN="$(command -v google-chrome || command -v chromium)"
           test -x "$CHROME_BIN"
-          timeout 150 bash scripts/e2e/run-offline-ledger.sh
+          timeout 180 bash scripts/e2e/run-offline-ledger.sh
 
       - name: Network failure, queue and concurrent-tab regression
         shell: bash
         run: |
           export CHROME_BIN="$(command -v google-chrome || command -v chromium)"
           test -x "$CHROME_BIN"
-          timeout 240 bash scripts/e2e/run-network-hardening.sh
+          timeout 270 bash scripts/e2e/run-network-hardening.sh
 
       - name: Mobile action and dialog regression
         shell: bash
@@ -109,6 +111,7 @@ jobs:
           export CHROME_BIN="$(command -v google-chrome || command -v chromium)"
           test -x "$CHROME_BIN"
           timeout 150 node scripts/visual-regression-browser.mjs
+          timeout 180 node scripts/ux-quick-table-browser.mjs
 
       - name: Local storage and account-recovery regression
         shell: bash

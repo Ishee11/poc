@@ -114,9 +114,11 @@ async function click(selector, tab = page) {
   await until(tab, `!!document.querySelector(${JSON.stringify(selector)})`);
   await tab.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
 }
-const rebuySelector = '[data-session-rebuy-player="fixture-player"]';
+const rebuySelector = '[data-session-open-player="fixture-player"]';
+const otherBuySelector = '[data-session-sheet-action="other"]';
 async function prepareRebuy(chips, tab = page) {
   await click(rebuySelector,tab);
+  await click(otherBuySelector,tab);
   await until(tab,"!!document.querySelector('#modal-form [name=chips]')");
   await tab.evaluate(`(()=>{const el=document.querySelector('[name="chips"]');el.value='${Number(chips)}';
     el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))})()`);
@@ -186,7 +188,47 @@ try {
   await stateIs("s.sessionDataSource==='server' && s.replayIdentityVerified===true");
   let before = await stats();
   await control({deny_next:401,deny_path:"/offline/v1/operations/buy-in"});
-  await rebuy(100);
+  await prepareRebuy(100);
+  // Deterministically reproduce a clean server snapshot refresh immediately
+  // before the local command CAS. Both transactions share the snapshots and
+  // outbox stores, so IndexedDB orders the fixture's competing revision write
+  // ahead of the application's already-prepared projection. No game data or
+  // outbox entry is changed by the fixture.
+  await evaluate(`(()=>{
+    const nativeTransaction=IDBDatabase.prototype.transaction;
+    const race=window.__fixtureRevisionRace={armed:true,committed:false,aborted:false};
+    race.restore=()=>{IDBDatabase.prototype.transaction=nativeTransaction;};
+    IDBDatabase.prototype.transaction=function(stores,mode,...args){
+      const names=typeof stores==="string"?[stores]:Array.from(stores);
+      if(race.armed && mode==="readwrite" && names.includes("session_snapshots") &&
+         names.includes("outbox") && names.includes("sync_state") &&
+         this.name.includes("fixture-account") && document.querySelector("#modal-root")?.dataset.submitting==="true"){
+        race.armed=false; race.restore();
+        const competing=nativeTransaction.call(this,["session_snapshots","outbox"],"readwrite");
+        const store=competing.objectStore("session_snapshots");
+        const request=store.get("fixture-session");
+        request.addEventListener("success",()=>{
+          const current=request.result;
+          if(!current){competing.abort();return;}
+          race.oldRevision=current.local_revision;
+          race.newRevision=current.local_revision+1;
+          store.put({...current,local_revision:race.newRevision});
+        });
+        competing.addEventListener("complete",()=>{race.committed=true;});
+        const application=nativeTransaction.call(this,stores,mode,...args);
+        application.addEventListener("abort",()=>{race.aborted=true;});
+        return application;
+      }
+      return nativeTransaction.call(this,stores,mode,...args);
+    };
+  })()`);
+  const firstCommitStarted=Date.now();
+  try {
+    await confirm();
+    assert.ok(Date.now()-firstCommitStarted < 2500, "revision rebase must commit locally");
+    const race=await evaluate("(()=>{const r=window.__fixtureRevisionRace;return [r.armed,r.committed,r.aborted,r.newRevision-r.oldRevision]})()");
+    assert.deepEqual(race,[false,true,true,1],"the real local CAS aborted after the competing revision and was rebuilt");
+  } finally { await evaluate("window.__fixtureRevisionRace?.restore()"); }
   await stateIs("s.session?.totalChips===1100");
   let after = await statsUntil(s=>s.sessions[table].total_chips===1100,35000);
   await stateIs("s.sessionPendingCount===0&&s.sessionBlockedCount===0");
@@ -194,7 +236,7 @@ try {
   assert.ok(authAttempts.length >= 2 && authAttempts.every(x=>x.rid===authAttempts[0].rid));
   assert.ok(after.gets["/auth/me"] > before.gets["/auth/me"], "must confirm the same owner");
   assert.equal(after.seen, before.seen+1);
-  console.log("PASS temporary 401 auto-recovered, one effect");
+  console.log("PASS local revision race and temporary 401 auto-recovered, one effect");
 
   // SSE ready was delivered. The socket now blackholes all messages; without
   // a separate freshness check this client remained 'fresh' forever.
@@ -309,7 +351,9 @@ try {
     for(let i=0;i<${count};i++){
       const before=s.session.totalChips;
       document.querySelector(${JSON.stringify(rebuySelector)}).click();
-      await until(()=>document.querySelector('#modal-form'));
+      await until(()=>document.querySelector(${JSON.stringify(otherBuySelector)}));
+      document.querySelector(${JSON.stringify(otherBuySelector)}).click();
+      await until(()=>document.querySelector('#modal-form [name=chips]'));
       const el=document.querySelector('[name="chips"]');el.value='10';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));
       const button=document.querySelector('#modal-confirm-btn'),started=performance.now();
       button.click();button.click();
@@ -355,17 +399,11 @@ try {
   await Promise.all([page.network(true),other.network(true)]);
   await Promise.all([prepareRebuy(200,page),prepareRebuy(200,other)]);
   await Promise.all([click("#modal-confirm-btn",page),click("#modal-confirm-btn",other)]);
-  // Concurrent CAS losers may legitimately remain in the modal with a clear
-  // retry affordance. A committed modal closes; a rejected one must not
-  // pretend success or allocate a second command on deliberate retry.
-  await stateIs("s.session?.totalChips>=3300&&s.sessionPendingCount>=1",15000);
-  await sleep(350);
-  for (const tab of [page,other]) {
-    if (await tab.evaluate("Boolean(document.querySelector('#modal-form'))")) {
-      console.log("Concurrent CAS rejected one modal; explicitly confirming once more");
-      await confirm(tab);
-    }
-  }
+  // Both offline tabs must commit with their original confirmations. A
+  // single local revision collision is rebased; never silently click again
+  // or create another command to make this regression pass.
+  await Promise.all([until(page,"!document.querySelector('#modal-form')"),
+    until(other,"!document.querySelector('#modal-form')")]);
   await stateIs("s.session?.totalChips===3500&&s.sessionPendingCount===2");
   await stateIs("s.session?.totalChips===3500&&s.sessionPendingCount===2",15000,other);
   before=await stats();

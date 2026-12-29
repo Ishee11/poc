@@ -1,4 +1,5 @@
 import { validGameTime } from "./game-time.js";
+import { SESSION_REVISION_CONFLICT_CODE } from "./offline-db.js";
 const LOCAL_COMMAND_KINDS = new Set(["buy_in", "cash_out"]);
 export const SESSION_REPLAY_REQUEST_EVENT = "poker-session-replay-request";
 
@@ -192,6 +193,25 @@ function provisionalOperation(command, chips) {
     sync_status: "pending",
     sequence: requireSequence(command.sequence),
   };
+}
+
+// "Add player" is not "rebuy". A fresh snapshot may reveal that another
+// client already added the selected player or occupied the new nickname.
+export function prepareAddPlayerSnapshot(snapshot, { playerId, playerName, newPlayer }) {
+  const existing = snapshot.players.find(player => playerIdentifier(player) === playerId);
+  if (existing?.in_game) {
+    throw new LocalProjectionError("player_already_in_game", "player has already joined the game");
+  }
+  const canonical = value => String(value || "").normalize("NFKC").trim().replace(/\s+/g," ").toLocaleLowerCase();
+  if (newPlayer && snapshot.players.some(player => playerIdentifier(player) !== playerId &&
+      canonical(player.player_name || player.name) === canonical(playerName))) {
+    throw new LocalProjectionError("player_name_conflict", "player nickname is already used");
+  }
+  if (existing) return snapshot;
+  return { ...snapshot, players: [...snapshot.players, {
+    player_id: playerId, player_name: playerName, buy_in: 0, cash_out: 0,
+    profit_money: 0, in_game: false,
+  }] };
 }
 
 export function projectSessionCommand(snapshot, command) {
@@ -590,6 +610,18 @@ export function createSingleFlightCommitter(commit) {
     inFlight.set(key, pending);
     return pending;
   };
+}
+
+// Rebuild the projection from a fresh snapshot once, only when the earlier
+// local compare-and-swap aborted before writing. Never repeat an ambiguous
+// storage failure, a duplicate command, or a changed account/session.
+export async function rebaseSessionCommandOnce(commit, mayRebase) {
+  try {
+    return await commit();
+  } catch (error) {
+    if (error?.code !== SESSION_REVISION_CONFLICT_CODE || !mayRebase()) throw error;
+    return commit();
+  }
 }
 
 export async function commitProjectedSessionCommand({
