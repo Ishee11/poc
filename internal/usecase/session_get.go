@@ -14,6 +14,7 @@ type GetSessionResponse struct {
 	Status             entity.Status    `json:"status"`
 	ChipRate           int64            `json:"chip_rate"`
 	BigBlind           int64            `json:"big_blind"`
+	DefaultBuyInChips  *int64           `json:"default_buy_in_chips,omitempty" minimum:"1" maximum:"9007199254740991"`
 	Currency           entity.Currency  `json:"currency"`
 	CreatedAt          string           `json:"created_at"`
 	FinishedAt         *string          `json:"finished_at,omitempty"`
@@ -79,6 +80,7 @@ func (uc *GetSessionUseCase) execute(tx Tx, q GetSessionQuery) (*GetSessionRespo
 		Status:             session.Status(),
 		ChipRate:           session.ChipRate().Value(),
 		BigBlind:           session.BigBlind(),
+		DefaultBuyInChips:  session.DefaultBuyInChips(),
 		Currency:           session.Currency(),
 		CreatedAt:          session.CreatedAt().Format(time.RFC3339),
 		FinishedAt:         finishedAt,

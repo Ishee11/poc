@@ -48,7 +48,9 @@ func (uc *StartSessionUseCase) Execute(ctx context.Context, cmd command.StartSes
 				struct {
 					ChipRate, BigBlind int64
 					Currency           entity.Currency
-				}{cmd.ChipRate, cmd.BigBlind, cmd.Currency})
+					// Omitting the optional field preserves the exact pre-migration receipt.
+					DefaultBuyInChips *int64 `json:",omitempty"`
+				}{cmd.ChipRate, cmd.BigBlind, cmd.Currency, cmd.DefaultBuyInChips})
 			if err != nil {
 				return err
 			}
@@ -107,6 +109,18 @@ func (uc *StartSessionUseCase) execute(tx Tx, cmd command.StartSessionCommand) (
 	if cmd.BigBlind <= 0 {
 		return "", valueobject.ErrInvalidChips
 	}
+	// All clients exchange whole chip counts as JSON numbers. Do not silently
+	// wrap or round an explicit amount. Old clients accepted any positive
+	// int64 blind; if its derived suggestion is unrepresentable, leave it unset.
+	const maxSafeChips int64 = 1<<53 - 1
+	nominal := cmd.DefaultBuyInChips
+	if nominal != nil && (*nominal <= 0 || *nominal > maxSafeChips) {
+		return "", valueobject.ErrInvalidChips
+	}
+	if nominal == nil && cmd.BigBlind <= maxSafeChips/100 {
+		chips := cmd.BigBlind * 100
+		nominal = &chips
+	}
 	if cmd.Currency != entity.CurrencyRUB && cmd.Currency != entity.CurrencyUSD {
 		cmd.Currency = entity.CurrencyRUB
 	}
@@ -120,6 +134,7 @@ func (uc *StartSessionUseCase) execute(tx Tx, cmd command.StartSessionCommand) (
 	occurred := acceptedOccurredAt(cmd.OccurredAt, now)
 	session := entity.NewSession(id, rate, cmd.BigBlind, cmd.Currency, now)
 	session.SetStartedOccurredAt(occurred)
+	session.SetDefaultBuyInChips(nominal)
 
 	if err := uc.sessionCreator.CreateOnly(tx, session); err != nil {
 		return "", err

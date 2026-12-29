@@ -8,11 +8,23 @@ import (
 )
 
 type StartSessionRequest struct {
-	OccurredAt *time.Time `json:"occurred_at,omitempty"`
-	ClientID   string     `json:"client_id,omitempty"`
-	ChipRate   int64      `json:"chip_rate"`
-	BigBlind   int64      `json:"big_blind"`
-	Currency   string     `json:"currency"`
+	OccurredAt        *time.Time `json:"occurred_at,omitempty"`
+	ClientID          string     `json:"client_id,omitempty"`
+	ChipRate          int64      `json:"chip_rate"`
+	BigBlind          int64      `json:"big_blind"`
+	DefaultBuyInChips *int64     `json:"default_buy_in_chips,omitempty" minimum:"1" maximum:"9007199254740991"`
+	Currency          string     `json:"currency"`
+}
+
+// StartSessionWithBuyInRequest documents the stricter variant of the start API.
+type StartSessionWithBuyInRequest struct {
+	StartSessionRequest
+	DefaultBuyInChips int64 `json:"default_buy_in_chips" binding:"required" minimum:"1" maximum:"9007199254740991"`
+}
+
+type StartSessionWithBuyInResponse struct {
+	SessionID         entity.SessionID `json:"session_id"`
+	DefaultBuyInChips int64            `json:"default_buy_in_chips"`
 }
 
 type FinishSessionRequest struct {

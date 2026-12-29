@@ -282,6 +282,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.respond(404, {'error': 'no such versioned write endpoint'})
             return
         p = p.removeprefix('/offline/v1')
+        if mode == 'legacy-buyin' and p == '/sessions/start-with-buy-in':
+            self.respond(404, {'error':'no such versioned write endpoint'})
+            return
         if self.headers.get('X-Poker-Account') != actor:
             self.respond(401, {'error': 'account mismatch'})
             return
@@ -296,11 +299,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 status = 200
                 sid = data.get('session_id')
-                if p == '/sessions/start':
+                if p in ('/sessions/start', '/sessions/start-with-buy-in'):
                     sid = data['client_id']
                     sessions[sid] = dict(session_id=sid, status='active', chip_rate=data['chip_rate'], big_blind=data['big_blind'], currency=data['currency'], total_buy_in=0, total_cash_out=0, total_chips=0, created_at='2026-12-29T00:00:00Z', can_mutate=True)
+                    if p == '/sessions/start-with-buy-in':
+                        sessions[sid]['default_buy_in_chips'] = data['default_buy_in_chips']
                     ops[sid] = []
                     value = {'session_id': sid}
+                    if p == '/sessions/start-with-buy-in':
+                        value['default_buy_in_chips'] = data['default_buy_in_chips']
                     if occurred_at:
                         sessions[sid]['started_occurred_at'] = occurred_at
                 elif p == '/players':

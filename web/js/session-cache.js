@@ -19,6 +19,7 @@ export function normalizeSession(raw, sessionId) {
     status: raw.status,
     chipRate: raw.chip_rate ?? raw.chipRate,
     bigBlind: raw.big_blind ?? raw.bigBlind,
+    ...((raw.default_buy_in_chips ?? raw.defaultBuyInChips) != null && { defaultBuyInChips: raw.default_buy_in_chips ?? raw.defaultBuyInChips }),
     currency: raw.currency || "RUB",
     createdAt: raw.created_at ?? raw.createdAt,
     finishedAt: raw.finished_at ?? raw.finishedAt,

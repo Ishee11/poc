@@ -273,15 +273,15 @@ const commitConfirmedReverse = createSingleFlightCommitter(
   },
 );
 
-export async function startLocalSession({ chipRate, bigBlind, currency }) {
+export async function startLocalSession({ chipRate, bigBlind, defaultBuyInChips, currency }) {
   if (!currentScopeUsable() || !state.authUser || !canQueueOffline()) throw new Error("Offline identity unavailable");
   const scope = accountScope();
   const client = scopedClient(scope);
   const sessionId = createRequestId();
   const occurredAt = new Date().toISOString();
-  const snapshot = newLocalSession({ sessionId, chipRate, bigBlind, currency, now: occurredAt });
+  const snapshot = newLocalSession({ sessionId, chipRate, bigBlind, defaultBuyInChips, currency, now: occurredAt });
   const command = lifecycleCommand("start_session", sessionId, 1, {
-    client_id: sessionId, chip_rate: chipRate, big_blind: bigBlind, currency,
+    client_id: sessionId, chip_rate: chipRate, big_blind: bigBlind, default_buy_in_chips: defaultBuyInChips, currency,
   }, undefined, occurredAt);
   await client.writeLocalSessionBatch(snapshot, [command], null);
   rememberLocalGame(snapshot, scope);
@@ -671,7 +671,7 @@ let disclosureLayoutKey="", disclosureWide=false;
 let tableInfoKey="",tableInfoMutable=null;
 function renderTableWorkflowControls(mutable) {
   const button=document.getElementById("session-buy-in-default-btn");
-  const nominal=readBuyInNominal(accountScope(),state.activeSessionId);
+  const nominal=readBuyInNominal(accountScope(),state.activeSessionId,state.session);
   if(button){button.hidden=!mutable;button.textContent=nominal?t("session.buyInDefault",{amount:formatNumber(nominal)}):t("session.setBuyInDefault");}
   const actions=document.getElementById("session-player-actions");
   if(actions)actions.hidden=!mutable;
@@ -1765,7 +1765,7 @@ export function initSessionActions() {
     if(quickPlayerId){
       const target=gameplayTarget(quickPlayerId),player=target.player();
       if(!target.inContext()||!player)return;
-      const amount=readBuyInNominal(target.scope,target.sessionId);
+      const amount=readBuyInNominal(target.scope,target.sessionId,state.session);
       if(!player.in_game){
         await withDialogButton(button,()=>confirmPlayerRebuy(quickPlayerId,{initialChips:amount,allowRejoin:true}));
       }else if(!amount){
@@ -2074,9 +2074,12 @@ function gameplayTarget(playerId){
 async function configureBuyInNominal(){
   const scope=accountScope(),sessionId=state.activeSessionId,route=window.location.pathname;
   const values=await openModal({
-    title:t("session.setBuyInDefault"),description:t("session.buyInDefaultHint"),
+    title:t("session.setBuyInDefault"),
+    description:state.session?.defaultBuyInChips
+      ? t("session.buyInSharedHint",{amount:formatNumber(state.session.defaultBuyInChips)})
+      : t("session.buyInDefaultHint"),
     fields:[{name:"chips",label:t("session.chips"),type:"number",min:"1",max:String(Number.MAX_SAFE_INTEGER),required:true,
-      value:String(readBuyInNominal(scope,sessionId)??"")}],
+      value:String(readBuyInNominal(scope,sessionId,state.session)??"")}],
     initialFocus:"chips",confirmText:t("session.buyInDefaultSave"),
   });
   const amount=Number(values?.chips);
@@ -2089,7 +2092,7 @@ async function configureBuyInNominal(){
 }
 async function quickBuy(playerId,amount,count=1,pointerEvent=null){
   const target=gameplayTarget(playerId);
-  if(!target.inContext()||!target.player()||readBuyInNominal(target.scope,target.sessionId)!==amount)return;
+  if(!target.inContext()||!target.player()||readBuyInNominal(target.scope,target.sessionId,state.session)!==amount)return;
   if(!target.player().in_game){
     if(count===1)await confirmPlayerRebuy(playerId,{initialChips:amount,allowRejoin:true});
     return;
@@ -2127,7 +2130,7 @@ async function quickBuy(playerId,amount,count=1,pointerEvent=null){
 async function openPlayerActionSheet(playerId){
   const target=gameplayTarget(playerId),player=target.player();
   if(!target.inContext()||!player)return;
-  const active=!!player.in_game,amount=readBuyInNominal(target.scope,target.sessionId);
+  const active=!!player.in_game,amount=readBuyInNominal(target.scope,target.sessionId,state.session);
   const canDouble=active&&amount&&Number.isSafeInteger(amount*2)&&localGameplayAvailable();
   const choices=[];
   if(amount){
@@ -2145,10 +2148,10 @@ async function openPlayerActionSheet(playerId){
     case "nominal": await configureBuyInNominal();break;
     case "standard":
       if(active&&!target.player().in_game)return; // don't silently rejoin
-      if(amount===readBuyInNominal(target.scope,target.sessionId))await quickBuy(playerId,amount);
+      if(amount===readBuyInNominal(target.scope,target.sessionId,state.session))await quickBuy(playerId,amount);
       break;
     case "double":
-      if(canDouble&&target.player().in_game&&amount===readBuyInNominal(target.scope,target.sessionId))
+      if(canDouble&&target.player().in_game&&amount===readBuyInNominal(target.scope,target.sessionId,state.session))
         await quickBuy(playerId,amount,2);
       break;
     case "other":
@@ -2193,7 +2196,7 @@ async function confirmPlayerRebuy(playerId,{initialChips=null,allowRejoin=false}
         min: "1",
         max: String(Number.MAX_SAFE_INTEGER),
         required: true,
-        presets:chipPresets(readBuyInNominal(accountScope(),sessionId)),
+        presets:chipPresets(readBuyInNominal(accountScope(),sessionId,state.session)),
         value: chips > 0 ? String(chips) : "",
         placeholder: t("session.chips"),
       },
@@ -2399,8 +2402,8 @@ async function confirmAddPlayer() {
         type: "number",
         min: "1",
         step: 1000,
-        presets:chipPresets(readBuyInNominal(audience,sessionId)),
-        value: String(readBuyInNominal(audience,sessionId)??""),
+        presets:chipPresets(readBuyInNominal(audience,sessionId,state.session)),
+        value: String(readBuyInNominal(audience,sessionId,state.session)??""),
         placeholder: t("session.chips"),
       },
     ],

@@ -71,6 +71,7 @@ func NewRouter(h *Handler) http.Handler {
 
 	// ===== SESSIONS =====
 	mux.HandleFunc("/sessions/start", h.Session.StartSession)
+	mux.HandleFunc("POST /sessions/start-with-buy-in", h.Session.StartSessionWithBuyIn)
 	mux.HandleFunc("/sessions/finish", h.Session.FinishSession)
 	mux.HandleFunc("/sessions", h.Session.GetSession)
 	mux.HandleFunc("/sessions/operations", h.Session.GetSessionOperations)
@@ -91,6 +92,7 @@ func NewRouter(h *Handler) http.Handler {
 	// binary would ignore client_id/X-Poker-Account and apply the write anew.
 	// These explicit paths are absent on older releases (404, no mutation).
 	mux.HandleFunc("POST /offline/v1/sessions/start", boundReplay(h.Session.offlineStartSession))
+	mux.HandleFunc("POST /offline/v1/sessions/start-with-buy-in", boundReplay(h.Session.offlineStartSessionWithBuyIn))
 	mux.HandleFunc("POST /offline/v1/players", boundReplay(h.Player.offlineCreatePlayer))
 	mux.HandleFunc("POST /offline/v1/operations/buy-in", boundReplay(h.Operation.BuyIn))
 	mux.HandleFunc("POST /offline/v1/operations/cash-out", boundReplay(h.Operation.CashOut))

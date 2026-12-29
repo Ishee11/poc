@@ -582,6 +582,20 @@ export function openModal({
         filterOptions();
       });
     });
+    // Let a field follow a suggested value until the user enters their own.
+    // Clearing it opts back into suggestions on the next change of its source.
+    for (const field of fields.filter(field => field.suggestFrom)) {
+      const target = form.elements.namedItem(field.name);
+      const source = form.elements.namedItem(field.suggestFrom.name);
+      let overridden = false;
+      const suggest = () => {
+        if (!overridden) target.value = field.suggestFrom.calculate(source.value) ?? "";
+      };
+      for (const event of ["input", "change"]) {
+        target.addEventListener(event, () => { overridden = target.value !== ""; });
+        source.addEventListener(event, suggest);
+      }
+    }
     form.addEventListener("input", syncForm);
     form.addEventListener("change", syncForm);
     syncForm();
