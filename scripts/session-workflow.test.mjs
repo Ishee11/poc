@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readBuyInNominal,saveBuyInNominal,readLastSessionIntent,saveLastSessionIntent,noteSessionIntentAck,
-  resolveSessionIntentOperation,noteSessionIntentUndone,makeQuickIntentGuard,quickBuyKey,makePointerIntentGate,makeSpatialQuickIntentGuard } from "../web/js/session-workflow.js";
+  resolveSessionIntentOperation,noteSessionIntentUndone,lastIntentReceiptRemaining,LAST_INTENT_RECEIPT_MS,makeQuickIntentGuard,quickBuyKey,makePointerIntentGate,makeSpatialQuickIntentGuard } from "../web/js/session-workflow.js";
 test("nominal has no guessed default, is explicit and scoped to account and table",()=>{
   assert.equal(readBuyInNominal("account:A","t1"),null);
   for(const amount of [0,-5,1.5,NaN,Number.MAX_SAFE_INTEGER+1,"5000"])assert.equal(saveBuyInNominal("account:A","t1",amount),false);
@@ -90,4 +90,23 @@ test("same-location rapid physical repeat cannot activate a row retargeted betwe
   assert.equal(guard.isRepeat(elsewhere),true,"an independent quick tap has its own interval");
   t+=35;
   assert.equal(guard.isRepeat(elsewhere),false);
+});
+
+test("receipt is temporary, survives immediate reload, but ACK never restarts its clock",()=>{
+  const scope="account:A",table="temporary-receipt";
+  assert.equal(saveLastSessionIntent(scope,table,{kind:"buy_in",playerId:"A",amount:5000,requestIds:["x"]}),true);
+  const original=readLastSessionIntent(scope,table);
+  assert.equal(lastIntentReceiptRemaining(original,original.recordedAt),LAST_INTENT_RECEIPT_MS);
+  assert.equal(lastIntentReceiptRemaining(original,original.recordedAt+LAST_INTENT_RECEIPT_MS-1),1);
+  assert.equal(lastIntentReceiptRemaining(original,original.recordedAt+LAST_INTENT_RECEIPT_MS),0);
+  assert.equal(lastIntentReceiptRemaining({...original,recordedAt:undefined},original.recordedAt),0);
+  assert.equal(lastIntentReceiptRemaining(original,original.recordedAt-1),0);
+  assert.equal(noteSessionIntentAck(scope,table,"x","remote-x"),true);
+  const acknowledged=readLastSessionIntent(scope,table);
+  assert.equal(acknowledged.recordedAt,original.recordedAt);
+  assert.equal(lastIntentReceiptRemaining(acknowledged,original.recordedAt+LAST_INTENT_RECEIPT_MS),0);
+  const op={id:"remote-x",player_id:"A",type:"buy_in",chips:5000};
+  assert.equal(resolveSessionIntentOperation(acknowledged,[op]),op,"expiry never changes journal identity");
+  assert.equal(noteSessionIntentUndone(scope,table,op),true);
+  assert.equal(lastIntentReceiptRemaining(readLastSessionIntent(scope,table),original.recordedAt),0);
 });

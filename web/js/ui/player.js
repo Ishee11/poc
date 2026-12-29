@@ -500,18 +500,20 @@ function updateSessionPlayerRow(view, player, mutable, nominal, settlement, pend
   const rankMarkup = renderPlayerRankBadge(player.rank);
   if (view.rankMarkup !== rankMarkup) {
     view.rank.innerHTML = rankMarkup;
-    view.rank.hidden = !rankMarkup;
     view.rankMarkup = rankMarkup;
   }
-  updateText(view.buyInLabel, `${t("common.buyIn")}:`);
+  view.rank.hidden = mutable || !rankMarkup;
+  updateText(view.buyInLabel, `${t(mutable?"session.totalBuyIn":"common.buyIn")}:`);
   updateText(view.paidLabel, `${t("common.cashOut")}:`);
   updateText(view.buyIn, formatNumber(player.buy_in));
   updateText(view.paid, formatNumber(player.cash_out));
+  view.paid.closest(".session-roster-amount").hidden=mutable&&Number(player.cash_out)===0;
   view.profit.hidden = !Number.isSafeInteger(profit);
   updateText(view.profit, Number.isSafeInteger(profit)?`${t("common.profit")}: ${formatMinorMoney(profit, state.session?.currency)}`:"");
   view.profit.className = profitTone(profit);
   view.pending.hidden=!pendingCount;
   updateText(view.pending,pendingCount?t("sync.playerPending",{count:pendingCount}):"");
+  view.status.hidden=mutable&&Boolean(player.in_game);
   updateText(view.status, t(player.in_game ? "common.inGame" : "common.settled"));
   view.status.className = `player-status ${player.in_game ? "in-game" : "settled"}`;
   view.primary.hidden=!mutable;
