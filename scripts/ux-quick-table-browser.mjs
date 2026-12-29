@@ -405,7 +405,9 @@ async function checkChangingConnection(t,total){
     await refresh(t);await stateIs(t,'s.sessionRefreshStatus==="failed"',"actual coherent read failure");await pulseTableConnection();
     await waitVisible(t,warningTrigger,"read failure warning discoverable");
     assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"read failure warning moves player targets");
-    await openConnectionStatus(t);await closeConnectionStatus(t);
+    await openConnectionStatus(t);
+    assert.match(await evalJS(t,`document.querySelector(${JSON.stringify(warningDialog)}).innerText`),/свер|не удалось|провер|повтор|retry|verify|verification|failed/i,"coherent read failure is explained and actionable");
+    await closeConnectionStatus(t);
   }finally{releaseLedger();}
   await refresh(t);await stateIs(t,'s.sessionRefreshStatus==="fresh"&&s.sessionDataSource==="server"',"read recovered");await pulseTableConnection();
   await until(t,`!${testVisible(warningTrigger)}`,"clean recovered warning summary disappears");
@@ -421,7 +423,9 @@ async function checkChangingConnection(t,total){
     await stateIs(t,'Date.now()-Date.parse(s.sessionLastConfirmedAt)>45000&&s.sessionRefreshStatus!=="failed"&&s.apiReachable===true',"verified server view has aged past 45 seconds");
     await waitVisible(t,warningTrigger,"stale-but-connected status must be discoverable");
     assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"45s stale status moves player targets");
-    await openConnectionStatus(t);await closeConnectionStatus(t);
+    await openConnectionStatus(t);
+    assert.match(await evalJS(t,`document.querySelector(${JSON.stringify(warningDialog)}).innerText`),/свер|давно|не обнов|провер|verify|verification|stale/i,"stale-but-connected condition is not mislabeled as healthy");
+    await closeConnectionStatus(t);
   }finally{await evalJS(t,'Date.now=window.__qaRealNow;delete window.__qaRealNow');releaseLedger();}
   await refresh(t);await stateIs(t,'s.sessionRefreshStatus==="fresh"&&s.sessionDataSource==="server"',"fresh table after clock fixture restored");await pulseTableConnection();
   await until(t,`!${testVisible(warningTrigger)}`,"stale warning clears only on verified recovery");
