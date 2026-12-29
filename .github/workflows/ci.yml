@@ -6,6 +6,8 @@ on:
   pull_request:
     branches: ["dev", "master"]
 
+permissions: { contents: read }
+
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -99,3 +101,26 @@ jobs:
           export CHROME_BIN="$(command -v google-chrome || command -v chromium)"
           test -x "$CHROME_BIN"
           timeout 150 node scripts/offline-first-browser.mjs
+
+  release-contract:
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: { persist-credentials: false }
+      - name: Exercise release, guardrails and rollback with synthetic fixtures
+        run: python3 -m unittest discover -s deploy/release -p 'test_*.py' -v
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: End-to-end release on disposable Docker and PostgreSQL
+        run: timeout 360 python3 deploy/release/engine_smoke.py
+
+      - name: Smoke-test real compiled application and exact checked-out assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="poker-ci-app:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker build --platform linux/amd64 -t "$tag" .
+          python3 deploy/release/image_smoke.py "$tag"
