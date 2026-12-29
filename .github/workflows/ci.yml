@@ -95,6 +95,14 @@ jobs:
           test -x "$CHROME_BIN"
           timeout 120 node scripts/mobile-ux-browser.mjs
 
+      - name: Design system and finished player statistics
+        shell: bash
+        run: |
+          export CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          test -x "$CHROME_BIN"
+          timeout 120 node scripts/design-system-browser.mjs
+          timeout 120 node scripts/finished-stats-browser.mjs
+
       - name: Approved responsive visual and interaction contract
         shell: bash
         run: |

@@ -715,7 +715,7 @@ export function renderSession() {
 	}
   if (moneyPanel) moneyPanel.hidden = session.status !== "finished";
   if (adminDeletePanel) adminDeletePanel.hidden = !state.adminMode;
-  if (resultsButton) resultsButton.hidden = !state.session || !isActive;
+  if (resultsButton) resultsButton.hidden = true;
 
   bindAdminSessionConfigEditor(chipRateCard);
   bindAdminSessionConfigEditor(bigBlindCard);
