@@ -56,8 +56,10 @@ import {
   createPendingCommand,
   createPendingReverseCommand,
   createSingleFlightCommitter,
+  rebaseSessionCommandOnce,
   commitProjectedSessionCommand,
   LocalProjectionError,
+  prepareAddPlayerSnapshot,
   projectReverseSessionCommand,
   reconcileSessionOperationAcknowledgement,
   REVERSE_TARGET_KINDS,
@@ -93,55 +95,67 @@ const commitLocalSessionCommand = createSingleFlightCommitter(
       ? serializeBuyInCommand({ sessionId, playerId, chips, requestId })
       : serializeCashOutCommand({ sessionId, playerId, chips, requestId });
     const scope = accountScope();
+    const route = window.location.pathname;
     const client = scopedClient(scope);
-    const currentSnapshot = await client.readSessionSnapshot(sessionId);
-    const sequence = await client.nextSessionCommandSequence(sessionId);
-    const createCommand = newPlayer ? lifecycleCommand("create_player", sessionId, sequence, { client_id: playerId, name: playerName }) : null;
-    if (!currentSnapshot || state.activeSessionId !== sessionId || scope !== accountScope() || !canMutateCurrentSession()) {
-      throw new Error("Current session snapshot is unavailable");
-    }
-
     const createdAt = new Date().toISOString();
+    const createPlayerRequestId = newPlayer ? createRequestId() : null;
     const provisionalOperationId = `local-${serialized.requestId}`;
-    const { projectionCommand, outboxCommand } = createPendingCommand({
-      kind,
-      sessionId,
-      playerId,
-      chips,
-      requestId: serialized.requestId,
-      sequence: sequence + (createCommand ? 1 : 0),
-      createdAt,
-      provisionalOperationId,
-      payload: serialized.payload,
-    });
-    if (playerName && kind === "buy_in" && !currentSnapshot.players.some(p => (p.player_id || p.id) === playerId)) {
-      currentSnapshot.players.push({ player_id: playerId, player_name: playerName, buy_in: 0, cash_out: 0, profit_money: 0, in_game: false });
-    }
-    return commitProjectedSessionCommand({
-      snapshot: currentSnapshot,
-      projectionCommand,
-      outboxCommand,
-      persist: (snapshot, command) => createCommand
-        ? client.writeLocalSessionBatch(snapshot, [createCommand, command], currentSnapshot.local_revision)
-        : client.writeProjectedSnapshotWithCommand(snapshot, command, undefined, currentSnapshot.local_revision),
-      onCommitted: (nextSnapshot) => {
-        if (createCommand) rememberLocalPlayer({player_id:playerId,name:playerName,localCreationSessionId:sessionId},scope);
-        if (state.activeSessionId !== sessionId || scope !== accountScope()) return;
-        rememberLocalGame(nextSnapshot, scope);
-        applySessionSnapshot(state, nextSnapshot, "cache", {
-          refreshStatus: state.sessionRefreshStatus,
-        });
-        renderSessionSlice();
-        void updateLocalPendingCounts();
-      },
-      requestReplay: () => {
-        window.dispatchEvent(
-          new CustomEvent(SESSION_REPLAY_REQUEST_EVENT, {
-            detail: { sessionId, requestId: serialized.requestId },
-          }),
-        );
-      },
-    });
+    const stillCurrent = () => state.activeSessionId === sessionId &&
+      scope === accountScope() && window.location.pathname === route &&
+      currentScopeUsable() && state.localRuntimeStatus === "available" &&
+      !state.storageSuspended && !state.localStorageLossDetected && canMutateCurrentSession();
+
+    return rebaseSessionCommandOnce(async () => {
+      if (!stillCurrent()) throw new Error("Current session snapshot is unavailable");
+      const currentSnapshot = await client.readSessionSnapshot(sessionId);
+      const sequence = await client.nextSessionCommandSequence(sessionId);
+      if (!currentSnapshot || currentSnapshot.session?.canMutate === false || !stillCurrent()) {
+        throw new Error("Current session snapshot is unavailable");
+      }
+
+      const createCommand = newPlayer
+        ? lifecycleCommand("create_player", sessionId, sequence, { client_id: playerId, name: playerName }, createPlayerRequestId, createdAt)
+        : null;
+      const { projectionCommand, outboxCommand } = createPendingCommand({
+        kind,
+        sessionId,
+        playerId,
+        chips,
+        requestId: serialized.requestId,
+        sequence: sequence + (createCommand ? 1 : 0),
+        createdAt,
+        provisionalOperationId,
+        payload: serialized.payload,
+      });
+      const projectionBase = playerName && kind === "buy_in"
+        ? prepareAddPlayerSnapshot(currentSnapshot, {playerId, playerName, newPlayer})
+        : currentSnapshot;
+      return commitProjectedSessionCommand({
+        snapshot: projectionBase,
+        projectionCommand,
+        outboxCommand,
+        persist: (snapshot, command) => createCommand
+          ? client.writeLocalSessionBatch(snapshot, [createCommand, command], currentSnapshot.local_revision)
+          : client.writeProjectedSnapshotWithCommand(snapshot, command, undefined, currentSnapshot.local_revision),
+        onCommitted: (nextSnapshot) => {
+          if (createCommand) rememberLocalPlayer({player_id:playerId,name:playerName,localCreationSessionId:sessionId},scope);
+          if (state.activeSessionId !== sessionId || scope !== accountScope()) return;
+          rememberLocalGame(nextSnapshot, scope);
+          applySessionSnapshot(state, nextSnapshot, "cache", {
+            refreshStatus: state.sessionRefreshStatus,
+          });
+          renderSessionSlice();
+          void updateLocalPendingCounts();
+        },
+        requestReplay: () => {
+          window.dispatchEvent(
+            new CustomEvent(SESSION_REPLAY_REQUEST_EVENT, {
+              detail: { sessionId, requestId: serialized.requestId },
+            }),
+          );
+        },
+      });
+    }, stillCurrent);
   },
 );
 
@@ -2162,7 +2176,9 @@ async function confirmAddPlayer() {
           await commitLocalSessionCommand(command.requestId, { kind: "buy_in", ...command, playerName: selectedName, newPlayer: localNewPlayers.has(selectedId) });
           return true;
         } catch (error) {
-          showNotice(t("error.localSessionSaveFailed"), "error"); return false;
+          const key = error?.code === "player_already_in_game" ? "notice.playerAlreadyInGame"
+            : error?.code === "player_name_conflict" ? "modal.chooseExistingName" : "error.localSessionSaveFailed";
+          showNotice(t(key), "error"); return false;
         }
       }
       if(createdPlayer&&newPlayerRequiresDurableStorage()){showNotice(t("notice.newPlayerStorageRequired"),"error");return false;}
