@@ -9,6 +9,11 @@ capability = True
 timestamp_capability = True
 receipt_time = '2026-12-29T00:00:00Z'
 mode = 'fast'
+post_delay = 0.0
+deny_next = None
+deny_path = None
+silent_stream = False
+remote_count = 0
 actor = 'fixture-account'
 lock = threading.Lock()
 players = {'fixture-player': dict(player_id='fixture-player', player_name='Fixture', name='Fixture')}
@@ -70,7 +75,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        global mode, actor, capability, timestamp_capability
+        global mode, actor, capability, timestamp_capability, post_delay, deny_next, deny_path, silent_stream, remote_count
         u = urllib.parse.urlsplit(self.path)
         p = u.path
         q = urllib.parse.parse_qs(u.query)
@@ -81,6 +86,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 table['total_chips'] += 100
                 ops[conflict_sid].insert(0, dict(ops['fixture-session'][-1], id='second-client-buyin', chips=100))
             self.respond(200, {'chips': 100})
+            return
+        if p == '/__ctl':
+            if 'post_delay' in q:
+                post_delay=float(q['post_delay'][0])
+            if 'deny_next' in q:
+                deny_next=int(q['deny_next'][0])
+            if 'deny_path' in q:
+                deny_path=q['deny_path'][0]
+            if 'silent_stream' in q:
+                silent_stream=q['silent_stream'][0]=='yes'
+            self.respond(200, {'post_delay':post_delay, 'deny_next':deny_next, 'silent_stream':silent_stream})
+            return
+        if p == '/__remote-buyin':
+            with lock:
+                sid=q.get('session_id',['fixture-session'])[0]
+                chips=int(q.get('chips',[100])[0])
+                table=sessions[sid]
+                table['total_buy_in']+=chips
+                table['total_chips']+=chips
+                remote_count+=1
+                ops[sid].insert(0,dict(ops['fixture-session'][-1],id='other-client-'+str(remote_count),chips=chips))
+            self.respond(200,{'chips':chips})
             return
         if p == '/__capability':
             capability = q['on'][0] == '1'
@@ -149,11 +176,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             value = {'user': {'id': actor, 'role': 'admin', 'email': 'fixture@example.test'}}
         elif p == '/account':
-            value = {'player': players['fixture-player']}
+            value = {'player': players['fixture-player'], 'onboarding_required':False}
         elif p == '/players/unlinked':
             value = {'players': list(players.values())}
-        elif p in ('/players', '/stats/players', '/players/stats'):
+        elif p == '/account/players/available':
+            value = {'players':list(players.values())}
+        elif p == '/admin/accounts':
+            value = {'accounts':[], 'total':0}
+        elif p in ('/stats/players', '/players/stats'):
+            value = [dict(player, sessions_count=9, profit_money=1234) for player in players.values()]
+        elif p == '/players':
             value = list(players.values())
+        elif p == '/stats/sessions':
+            value = list(sessions.values()) if actor=='fixture-account' else []
         elif p == '/sessions':
             if sid and sid not in sessions:
                 self.respond(404, {'error': 'not found'})
@@ -164,26 +199,85 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.respond(404, {'error':'session not found'})
                 return
             with lock:
-                self.respond(200, omit_timestamps(dict(session=sessions[sid], players=rows(sid), operations=ops[sid])))
+                self.respond(200, omit_timestamps(dict(session=sessions[sid], players=rows(sid), operations=ops[sid][:50])))
             return
         elif p == '/sessions/players':
             value = rows(sid)
         elif p == '/sessions/operations':
-            value = ops.get(sid, [])
+            value = ops.get(sid, [])[:50]
+        elif p == '/sessions/history':
+            import hashlib
+            if sid not in sessions:
+                self.respond(404,{'error':'session_not_found'})
+                return
+            with lock:
+                operations=ops[sid]
+                offset=int(q.get('offset',['0'])[0])
+                limit=int(q.get('limit',['50'])[0])
+                revision=hashlib.sha256(json.dumps(operations).encode()).hexdigest()
+                if offset and q.get('revision',[''])[0] != revision:
+                    self.respond(409,{'error':'history_changed'})
+                    return
+                page=operations[offset:offset+limit]
+                value=dict(operations=page,total=len(operations),has_more=offset+len(page)<len(operations),revision=revision)
         elif p in ('/expenses', '/sessions/settlement-transfers', '/settlement-transfers'):
             value = []
         elif p == '/sessions/events':
+            if silent_stream:
+                # A physically open TCP connection with all subsequent SSE
+                # messages blackholed. It must not be trusted as fresh forever.
+                try:
+                    self.send_response(200)
+                    self.send_header('Content-Type','text/event-stream')
+                    self.send_header('Cache-Control','no-store')
+                    self.end_headers()
+                    self.wfile.write(b'retry: 3000\nevent: table\ndata: {"kind":"ready"}\n\n')
+                    self.wfile.flush()
+                    time.sleep(120)
+                except (BrokenPipeError,ConnectionResetError):
+                    pass
+                return
             self.respond(200, b': fixture\n\n', 'text/event-stream')
             return
         else:
             value = []
+        if m in ('partial-body','malformed-json','invalid-shape','stall-body') and p in ('/stats/sessions','/stats/players'):
+            if m=='partial-body' or m=='stall-body':
+                try:
+                    self.send_response(200)
+                    self.send_header('Content-Type','application/json')
+                    self.send_header('Content-Length','500')
+                    self.end_headers()
+                    self.wfile.write(b'[')
+                    self.wfile.flush()
+                    if m=='stall-body':
+                        time.sleep(10) # client GET deadline is 5s after request, not after headers
+                    self.close_connection=True
+                except (BrokenPipeError,ConnectionResetError):
+                    pass
+                return
+            if m=='invalid-shape':
+                self.respond(200,{'bad':'a success status with the wrong schema'})
+            else:
+                self.respond(200,b'{"incomplete":')
+            return
         self.respond(200, omit_timestamps(value))
 
     def do_POST(self):
+        global deny_next
         p = urllib.parse.urlsplit(self.path).path
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         rid = data.get('request_id')
         attempts.append(dict(t=round(time.monotonic() * 1000), path=p, actor=actor, expected=self.headers.get('X-Poker-Account'), rid=rid, mode=mode, occurred_at=data.get('occurred_at')))
+        if deny_next and (deny_path is None or deny_path==p):
+            with lock:
+                status=deny_next
+                deny_next=None
+            if status:
+                self.respond(status, {'error':'temporary_auth_denial' if status==401 else 'permission_denied'})
+                return
+        if post_delay:
+            time.sleep(post_delay)
         if not capability or not p.startswith('/offline/v1/'):
             self.respond(404, {'error': 'no such versioned write endpoint'})
             return

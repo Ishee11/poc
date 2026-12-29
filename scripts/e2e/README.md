@@ -33,3 +33,27 @@ application container with a loopback-only browser endpoint, registers a
 synthetic user, installs the PWA from the lobby, completes a game offline,
 reloads and checks the real PostgreSQL ledger after reconnection. No existing
 containers, credentials or application database are reused.
+
+## Weak-network hardening regression
+
+`bash scripts/e2e/run-network-hardening.sh` (same prerequisites) adds the
+second-audit browser cases. It typically runs around two minutes because the
+silent-stream and abandoned-sender cases deliberately wait for actual watchdog
+and lease deadlines rather than bypassing them. It verifies:
+
+- truncated HTTP 200, malformed JSON, valid JSON with an invalid schema, and
+  HTTP response bodies which stall after headers all preserve the last valid
+  lobby and statistics cache, including on an actual offline reload;
+- a transient write 401 recovers only after fresh same-account authentication,
+  with the original durable request ID;
+- a silently broken SSE connection eventually refreshes the coherent ledger;
+- a 503 write outage cannot overwrite the pending table projection on the lobby;
+- an independent table drains even if a different table's finish conflicts;
+- 100 offline double-tapped confirmations create exactly 100 commands and
+  replay at most one effect each, even with added latency;
+- paginated history rejects a revision changed since page one;
+- two actual browser tabs share a durable queue, and another tab can recover
+  an abandoned lease while the original tab is suspended.
+
+The fixture implements the network contract, not production authentication,
+database durability, or actual iPhone timing; those must be checked separately.

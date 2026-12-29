@@ -68,8 +68,8 @@ test('lost send lease cannot look like the first dispatch even when attempts was
   await client.writeProjectedSnapshotWithCommand(snapshot(),raw);
   const claim1=await client.claimNextReplayCommand({now:ts,leaseTimeoutMs:30_000}); assert.equal(claim1.command.dispatch_count,1);
   const claim2=await client.claimNextReplayCommand({now:'2026-12-29T01:01:00Z',leaseTimeoutMs:30_000}); assert.equal(claim2.command.attempts,0);assert.equal(claim2.command.dispatch_count,2);
-  await client.blockOutboxCommand({requestId:'req',attempts:1,lastAttemptAt:ts,errorKind:'domain',conflict:true,errorDetails:command().last_error_details});
-  const review=await client.readReverseTargetContext(sessionId);assert.equal(reviewableFinish(review,verifiedLedgerSnapshot(sessionId,serverResponse(),review.snapshot)),null);
+  await client.blockOutboxCommand({requestId:'req',attempts:1,lastAttemptAt:claim2.command.last_attempt_at,errorKind:'domain',conflict:true,errorDetails:command().last_error_details,expectedDispatchCount:claim2.command.dispatch_count,expectedLastAttemptAt:claim2.command.last_attempt_at});
+  const review=await client.readReverseTargetContext(sessionId);assert.equal(review.commands[0].status,'conflict');assert.equal(reviewableFinish(review,verifiedLedgerSnapshot(sessionId,serverResponse(),review.snapshot)),null);
 });
 test('ledger totals must equal players; a tie in player ranks can arrive in either Go map order without vetoing review',async()=>{
   const c=await setup(), r=serverResponse();r.body.players=[];

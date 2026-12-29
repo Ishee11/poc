@@ -35,7 +35,7 @@ function createMemoryStore(initialCommands) {
   return {
     calls,
     commands,
-    async claimNextReplayCommand({ now, leaseTimeoutMs, allowEarlyRetry }) {
+    async claimNextReplayCommand({ now, leaseTimeoutMs, allowEarlyRetry, excludedRequestIds = [] }) {
       calls.claims += 1;
       const nowMs = Date.parse(now);
       const sessions = new Map();
@@ -50,6 +50,8 @@ function createMemoryStore(initialCommands) {
         list.push(current);
         sessions.set(current.session_id, list);
       }
+      if ([...commands.values()].some(c=>c.status==='blocked'&&c.last_error_kind==='authorization'))
+        return {command:null,nextAttemptAt:null,blockedErrorKind:'authorization'};
       const candidates = [];
       let nextAttemptAt = null;
       let blockedErrorKind = null;
@@ -62,8 +64,9 @@ function createMemoryStore(initialCommands) {
         }
         if (current.status !== "pending") continue;
         const retryAt = Date.parse(current.next_attempt_at);
-        if (!allowEarlyRetry && Number.isFinite(retryAt) && retryAt > nowMs) {
-          nextAttemptAt = nextAttemptAt === null ? retryAt : Math.min(nextAttemptAt, retryAt);
+        if (excludedRequestIds.includes(current.request_id) || (!allowEarlyRetry && Number.isFinite(retryAt) && retryAt > nowMs)) {
+          const at = Number.isFinite(retryAt) ? retryAt : nowMs;
+          nextAttemptAt = nextAttemptAt === null ? at : Math.min(nextAttemptAt, at);
           continue;
         }
         candidates.push(current);
@@ -76,9 +79,12 @@ function createMemoryStore(initialCommands) {
       if (!selected) return { command: null, nextAttemptAt, blockedErrorKind };
       selected.status = "sending";
       selected.last_attempt_at = now;
+      selected.dispatch_count = (selected.dispatch_count ?? 0) + 1;
       return { command: structuredClone(selected), nextAttemptAt: null, blockedErrorKind: null };
     },
     async retryOutboxCommand(update) {
+      const claimed = commands.get(update.requestId);
+      if (claimed?.status !== 'sending' || claimed.dispatch_count !== update.expectedDispatchCount || claimed.last_attempt_at !== update.expectedLastAttemptAt) return null;
       calls.retries.push(structuredClone(update));
       Object.assign(commands.get(update.requestId), {
         status: "pending",
@@ -87,14 +93,18 @@ function createMemoryStore(initialCommands) {
         next_attempt_at: update.nextAttemptAt,
         last_error_kind: update.errorKind,
       });
+      return structuredClone(claimed);
     },
     async blockOutboxCommand(update) {
+      const claimed = commands.get(update.requestId);
+      if (claimed?.status !== 'sending' || claimed.dispatch_count !== update.expectedDispatchCount || claimed.last_attempt_at !== update.expectedLastAttemptAt) return null;
       calls.blocks.push(structuredClone(update));
       Object.assign(commands.get(update.requestId), {
         status: update.conflict ? "conflict" : "blocked",
         attempts: update.attempts,
         last_error_kind: update.errorKind,
       });
+      return structuredClone(claimed);
     },
     async countPendingAndBlockedCommands() {
       return [...commands.values()].reduce(

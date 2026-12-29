@@ -32,12 +32,14 @@ export function normalizeSession(raw, sessionId) {
   };
 }
 
-export function normalizeSessionPlayers(raw) {
+export function normalizeSessionPlayers(raw, previousPlayers = []) {
   if (!Array.isArray(raw)) return null;
-  return [...raw].sort(
-    (left, right) =>
-      (Number(right?.profit_money) || 0) - (Number(left?.profit_money) || 0),
-  );
+  // Keep the tap target at the same place across server refreshes. The
+  // server's map iteration and changing profit are not seating order.
+  const id=p=>String(p?.player_id||p?.id||"");
+  const order=new Map(previousPlayers.map((p,i)=>[id(p),i]));
+  const cmp=(a,b)=>a<b?-1:a>b?1:0;
+  return [...raw].sort((a,b)=>(order.get(id(a))??Infinity)-(order.get(id(b))??Infinity)||cmp(id(a),id(b)));
 }
 
 export function normalizeOperations(raw) {
@@ -74,7 +76,7 @@ export function snapshotFromServerResults({
   if (!sessionResult?.ok || !playersResult?.ok || !operationsResult?.ok) return null;
 
   const session = normalizeSession(sessionResult.body, sessionId);
-  const players = normalizeSessionPlayers(playersResult.body);
+  const players = normalizeSessionPlayers(playersResult.body, previousSnapshot?.players);
   const operations = normalizeOperations(operationsResult.body);
   if (!session || !players || !operations) return null;
 

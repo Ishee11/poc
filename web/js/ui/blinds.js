@@ -64,6 +64,55 @@ let pushSettings = {
 };
 const PUSH_SETTINGS_STORAGE_KEY = "blindsPushSettings";
 
+let gameReturn = null;
+
+function validGameReturn(value) {
+  return Boolean(value && value.scope === accountScope() && currentScopeUsable()
+    && /^\/session\/[^/]+(?:\/results)?$/.test(value.path)
+    && Number.isFinite(value.scroll) && value.scroll >= 0);
+}
+
+function rememberGameReturn() {
+  const prior = window.location.pathname;
+  gameReturn = null;
+  if (state.activeSessionId && /^\/session\/[^/]+(?:\/results)?$/.test(prior)
+      && currentScopeUsable()) {
+    gameReturn = { path: prior, scope: accountScope(), scroll: Math.max(0, window.scrollY || 0),
+      mode: state.sessionPlayerActionMode };
+  }
+}
+
+function persistReturnRoute() {
+  if (!validGameReturn(gameReturn)) return;
+  window.history.replaceState({ ...(window.history.state || {}), pokerBlindsOrigin: gameReturn },
+    "", window.location.pathname);
+}
+
+async function returnFromBlinds() {
+  const origin = gameReturn;
+  if (validGameReturn(origin)) {
+    const [, , encodedId, resultScreen] = origin.path.split("/");
+    let sessionId;
+    try { sessionId = decodeURIComponent(encodedId); } catch { sessionId = ""; }
+    if (sessionId) {
+      // The session module performs the usual audience/snapshot checks.
+      const { openSession, openSessionResults } = await import("./session.js");
+      if (!validGameReturn(origin) || document.body.dataset.screen !== "blinds") return;
+      if (origin.mode === "rebuy" || origin.mode === "cash-out") state.sessionPlayerActionMode = origin.mode;
+      if (resultScreen === "results") await openSessionResults(sessionId, { replace: true });
+      else await openSession(sessionId, { replace: true });
+      if (window.location.pathname === origin.path && validGameReturn(origin)) {
+        window.scrollTo({ top: origin.scroll, left: 0 });
+        gameReturn = null;
+        return;
+      }
+    }
+  }
+  gameReturn = null;
+  setScreen("lobby");
+  replaceRoute("/");
+}
+
 let initAbortController = null;
 
 export function initBlindsClock() {
@@ -86,6 +135,7 @@ export function initBlindsClock() {
   }, 15000);
 
   window.addEventListener("poker-audience-change", () => {
+    gameReturn = null;
     clearClock();
     renderBlindsClock();
   }, { signal });
@@ -121,11 +171,11 @@ export function initBlindsClock() {
   }, { signal });
 
   document.getElementById("blinds-open-presentation-btn")?.addEventListener("click", async () => {
-    await openBlindsClock({ mode: "presentation" });
+    await openBlindsClock({ mode: "presentation", replace: true });
   }, { signal });
 
   document.getElementById("blinds-exit-presentation-btn")?.addEventListener("click", async () => {
-    await openBlindsClock({ mode: "default" });
+    await openBlindsClock({ mode: "default", replace: true });
   }, { signal });
 
   document.getElementById("blinds-push-toggle-btn")?.addEventListener("click", async () => {
@@ -149,8 +199,7 @@ export function initBlindsClock() {
   }, { signal });
 
   document.getElementById("blinds-back-home-btn")?.addEventListener("click", () => {
-    setScreen("lobby");
-    pushRoute("/");
+    void returnFromBlinds();
   }, { signal });
 
   document.getElementById("blinds-toggle-editor-btn")?.addEventListener("click", () => {
@@ -377,10 +426,14 @@ export function initBlindsClock() {
 
 export function openBlindsClock({ replace = false, mode = "default", cacheOnly = false } = {}) {
   const entering = document.body.dataset.screen !== "blinds";
+  if (entering) rememberGameReturn();
+  if (!validGameReturn(gameReturn) && validGameReturn(window.history.state?.pokerBlindsOrigin))
+    gameReturn = window.history.state.pokerBlindsOrigin;
   setScreen("blinds");
   setBlindsMode(mode);
   if (replace) replaceRoute(routeToBlinds(mode));
   else pushRoute(routeToBlinds(mode));
+  persistReturnRoute();
 
   const scope = accountScope();
   if (clockScope !== scope || (!clockVerified && !currentScopeUsable())) clearClock();
@@ -402,6 +455,18 @@ export function openBlindsClock({ replace = false, mode = "default", cacheOnly =
 }
 
 export function renderBlindsClock({ updateEditor = true } = {}) {
+  const hasGameReturn = validGameReturn(gameReturn);
+  const backLabel = document.getElementById("blinds-back-label");
+  const backButton = document.getElementById("blinds-back-home-btn");
+  const backIcon = document.getElementById("blinds-back-icon");
+  const label = t(hasGameReturn ? "blinds.returnGame" : "nav.backHome");
+  if (backLabel && backLabel.textContent !== label) backLabel.textContent = label;
+  if (backButton) { backButton.setAttribute("aria-label", label); backButton.title = label; }
+  if (backIcon) {
+    const icon = hasGameReturn ? "/static/svg/07-chevron-right-white.svg" : "/static/svg/01-home-filled-white.svg";
+    if (backIcon.getAttribute("src") !== icon) backIcon.setAttribute("src", icon);
+    backIcon.classList.toggle("is-back-chevron", hasGameReturn);
+  }
   const currentLevelEl = document.getElementById("blinds-current-level");
   const currentBlindEl = document.getElementById("blinds-current-blinds");
   const nextBlindEl = document.getElementById("blinds-next-blinds");
@@ -461,6 +526,8 @@ export function renderBlindsClock({ updateEditor = true } = {}) {
     presentationState.textContent = clockState ? t("blinds.snapshot")
       : t(refreshTask ? "blinds.waiting" : "blinds.unavailable");
   }
+  const staleEnd = document.getElementById("blinds-stale-end");
+  if (staleEnd) staleEnd.hidden = !clockState || clockVerified || runtimeStatus !== "running" || runtimeRemainingSeconds > 0;
   if (totalLevelsEl) {
     totalLevelsEl.textContent = formatNumber(levels.length);
   }
