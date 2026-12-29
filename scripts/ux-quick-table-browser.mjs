@@ -369,7 +369,12 @@ async function closeConnectionStatus(t){
   await pressKey(t,"Escape");await until(t,`!${testVisible(warningDialog)}`,"connection detail closed");
   await delay(350);
 }
-const pulseTableConnection=()=>{const live=[...streams].filter(stream=>!stream.destroyed&&!stream.writableEnded);assert.ok(live.length>0,"fixture must establish the real table EventSource");for(const stream of live)stream.write('event: heartbeat\ndata: {}\n\n');};
+const pulseTableConnection=async()=>{
+  const deadline=Date.now()+5000;let live;
+  do{live=[...streams].filter(stream=>!stream.destroyed&&!stream.writableEnded);if(!live.length)await delay(20);}while(!live.length&&Date.now()<deadline);
+  assert.ok(live.length>0,"fixture must establish the real table EventSource");
+  for(const stream of live)stream.write('event: heartbeat\ndata: {}\n\n');
+};
 async function checkChangingConnection(t,total){
   // Simulate ordinary clean→pending→offline→reconciled on the same live
   // table. The user must never find that a different player moved underneath
@@ -397,12 +402,12 @@ async function checkChangingConnection(t,total){
   // Real coherent ledger GET fails without changing stored gameplay data.
   ledgerMode="fail";
   try{
-    await refresh(t);await stateIs(t,'s.sessionRefreshStatus==="failed"',"actual coherent read failure");pulseTableConnection();
+    await refresh(t);await stateIs(t,'s.sessionRefreshStatus==="failed"',"actual coherent read failure");await pulseTableConnection();
     await waitVisible(t,warningTrigger,"read failure warning discoverable");
     assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"read failure warning moves player targets");
     await openConnectionStatus(t);await closeConnectionStatus(t);
   }finally{releaseLedger();}
-  await refresh(t);await stateIs(t,'s.sessionRefreshStatus==="fresh"&&s.sessionDataSource==="server"',"read recovered");pulseTableConnection();
+  await refresh(t);await stateIs(t,'s.sessionRefreshStatus==="fresh"&&s.sessionDataSource==="server"',"read recovered");await pulseTableConnection();
   await until(t,`!${testVisible(warningTrigger)}`,"clean recovered warning summary disappears");
   assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"read recovery moves player targets");
   // Simulate elapsed >45s in a disposable browser clock, NOT by setting
@@ -412,13 +417,13 @@ async function checkChangingConnection(t,total){
   ledgerMode="hold";
   try{
     await evalJS(t,'window.__qaRealNow=Date.now;Date.now=()=>window.__qaRealNow()+46000');
-    pulseTableConnection();
+    await pulseTableConnection();
     await stateIs(t,'Date.now()-Date.parse(s.sessionLastConfirmedAt)>45000&&s.sessionRefreshStatus!=="failed"&&s.apiReachable===true',"verified server view has aged past 45 seconds");
     await waitVisible(t,warningTrigger,"stale-but-connected status must be discoverable");
     assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"45s stale status moves player targets");
     await openConnectionStatus(t);await closeConnectionStatus(t);
   }finally{await evalJS(t,'Date.now=window.__qaRealNow;delete window.__qaRealNow');releaseLedger();}
-  await refresh(t);await stateIs(t,'s.sessionRefreshStatus==="fresh"&&s.sessionDataSource==="server"',"fresh table after clock fixture restored");pulseTableConnection();
+  await refresh(t);await stateIs(t,'s.sessionRefreshStatus==="fresh"&&s.sessionDataSource==="server"',"fresh table after clock fixture restored");await pulseTableConnection();
   await until(t,`!${testVisible(warningTrigger)}`,"stale warning clears only on verified recovery");
   assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"recovery after stale status moves player targets");
   assert.equal(committed.length,1,"only one intended buy-in across all connection transitions");
