@@ -113,7 +113,8 @@ try {
   await until(device,'(async()=>{const s=(await import("/static/js/state.js")).state;return s.sessionDataSource==="server"&&s.localRuntimeStatus==="available"&&s.outboxQueueKnown===true&&document.querySelector("#global-sync-bar")?.hidden===true;})()', "healthy session without informational sync bar");
   const enterAmount=value=>evalJS(device,`(()=>{const e=document.querySelector('#modal-form input[name=chips]');e.value=${JSON.stringify(String(value))};e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   const openPlayer=async()=>{await tap(device,"[data-session-open-player]");await until(device,'!!document.querySelector(".session-player-sheet")',"player sheet");};
-  await tap(device,"#session-buy-in-default-btn");
+  const openTableMenu=async()=>{if(!await evalJS(device,'document.querySelector("#session-actions-more").open'))await tap(device,"#session-actions-more > summary");await until(device,'document.querySelector("#session-actions-more").open',"table actions expanded");};
+  await openTableMenu();await tap(device,"#session-buy-in-default-btn");
   await until(device,'!!document.querySelector("#modal-form input[name=chips]")',"explicit default");
   await enterAmount(5000);
   await tap(device,"#modal-confirm-btn");
@@ -123,7 +124,10 @@ try {
   const count=await completeRows();
   assert.equal(count,7,`only ${count} complete player cards at 390×844`);
   assert.equal(await evalJS(device,'getComputedStyle(document.getElementById("session-open-results-btn")).display==="none"'),true,"standalone calculations button should be hidden during active play");
-  assert.equal(await evalJS(device,'[...document.querySelectorAll("#session-add-player-btn, #session-buy-in-default-btn")].every(e=>{const r=e.getBoundingClientRect();return Math.min(r.width,r.height)>=44})'),true);
+  await openTableMenu();
+  assert.equal(await evalJS(device,'[...document.querySelectorAll("#session-actions-more > summary, #session-add-player-btn, #session-buy-in-default-btn")].every(e=>{const r=e.getBoundingClientRect();return Math.min(r.width,r.height)>=44})'),true);
+  await tap(device,"#session-actions-more > summary");
+  await until(device,'!document.querySelector("#session-actions-more").open',"table actions closed");
   // The last-record banner refers only to the user's new writes. Historical
   // entries remain individually reversible through the expanded operation log.
   await tap(device,"#operations-panel summary");
@@ -157,7 +161,7 @@ try {
   // This is a new deliberate gesture, not a second touch falling through
   // from the recently dismissed player-action sheet.
   await delay(350);
-  await tap(device,"#session-add-player-btn");
+  await openTableMenu();await tap(device,"#session-add-player-btn");
   await until(device,'!!document.querySelector("#modal-form select")', "add player dialog");
   await evalJS(device,'(()=>{const e=document.querySelector("#modal-form select");e.value="__new__";e.dispatchEvent(new Event("change",{bubbles:true}));})()');
   // Simulated available screen after the keyboard appears: footer must be

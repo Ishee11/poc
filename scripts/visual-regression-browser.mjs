@@ -159,6 +159,8 @@ try {
   await until(device,`(async()=>{const s=${stateExpr};return s.replayIdentityVerified===true})()`,"offline grant initialized");
   await metrics(device,390,844);
   // Explicit configuration is local preference, not a financial operation.
+  await tap(device,"#session-actions-more > summary");
+  await until(device,'document.querySelector("#session-actions-more").open',"table actions expanded");
   await tap(device,"#session-buy-in-default-btn");
   await until(device,'!!document.querySelector("#modal-form input[name=chips]")',"standard setup");
   await enterAmount(device,5000);
@@ -273,8 +275,12 @@ try {
   });
   await navigate(device,"/session/"+ids.empty,rows("empty"),"empty active fixture");
   await check("empty game: no phantom rows, add-player enabled, zero remainder genuine",async()=>{
+    await tap(device,"#session-actions-more > summary");
+    await until(device,'document.querySelector("#session-actions-more").open',"empty table actions expanded");
     assert.equal(await evalJS(device,`(()=>{const v=${visibility};const e=document.querySelector('#session-add-player-btn');return v(e)&&!e.disabled&&document.querySelectorAll('#players-wrap .player-row').length===0})()`),true);
     assert.equal(digits(await evalJS(device,"document.getElementById('stat-total-chips').innerText")),"0");await noOverflow(device);
+    await tap(device,"#session-actions-more > summary");
+    await until(device,'!document.querySelector("#session-actions-more").open',"empty actions collapsed");
   });
   await navigate(device,"/session/"+ids.stress,rows("stress"),"long-name large-sum game");
   await check("stress: very long name and 864197523 chips do not overlap action targets",async()=>{
