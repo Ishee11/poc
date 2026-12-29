@@ -29,7 +29,7 @@ function fixture(key) {
 const sessions=Object.fromEntries(Object.keys(ids).map(k=>[ids[k],fixture(k)]));
 const available=players("active");
 const statsRows=players("stress").map((p,i)=>({...p,player_name:p.name,profit_money:i===0?-123456789:i===1?123456789:5000,profit_chips:i===0?-123456789:i===1?123456789:5000,sessions_count:25,total_buy_in:987654321,total_buy_in_money:987654321,avg_buy_in_per_session:12345678,avg_buy_in_money_per_session:12345678,positive_streak:123,last_activity_at:"2026-01-01T10:00:00Z"}));
-let posts=0, reads=0;
+let posts=0, reads=0, viewFailure=false;
 const server=createServer(async(req,res)=>{
   const url=new URL(req.url,"http://127.0.0.1"),path=url.pathname;
   const json=(x,status=200)=>{res.writeHead(status,{"Content-Type":"application/json"});res.end(JSON.stringify(x));};
@@ -46,11 +46,13 @@ const server=createServer(async(req,res)=>{
   if(path==="/sessions/players")return json(table?.players??[]);
   if(path==="/sessions/operations")return json(table?.operations??[]);
   if(path==="/players")return json(available);
+  if(viewFailure&&["/stats/sessions","/stats/players","/stats/player"].includes(path))return json({error:"temporary_fixture_failure"},503);
   if(path==="/stats/sessions")return json(Object.values(sessions).map(x=>x.session));
   if(path==="/stats/players")return json(statsRows);
+  if(path==="/stats/player"){const player=statsRows.find(p=>p.player_id===url.searchParams.get("player_id"));return player?json({player,total_sessions_count:0,visible_sessions_count:0,sessions:[]}):json({},404);}
   if(path==="/account/players/available"||path==="/players/unlinked")return json({players:available});
   if(path.startsWith("/stats/")||path.startsWith("/players/")||path.startsWith("/account/")){if(path!=="/players/stats")return json([]);}
-  const file=path==="/"||path==="/profile"||path==="/players/stats"||path.startsWith("/session/")||path.startsWith("/blinds")?"index.html":path.startsWith("/static/")?path.slice(8):path.slice(1);
+  const file=path==="/"||path==="/profile"||path==="/players/stats"||path.startsWith("/player/")||path.startsWith("/session/")||path.startsWith("/blinds")?"index.html":path.startsWith("/static/")?path.slice(8):path.slice(1);
   const target=resolve(web,file);
   if(!target.startsWith(resolve(web)+sep))return json({},400);
   try {const data=await readFile(target),type={".js":"application/javascript",".html":"text/html",".css":"text/css",".svg":"image/svg+xml",".webmanifest":"application/manifest+json",".png":"image/png"};res.writeHead(200,{"content-type":type[extname(target)]||"application/octet-stream","cache-control":"no-store"});res.end(data);}
@@ -185,11 +187,19 @@ try {
   });
   await navigate(device,"/session/"+ids.finished,rows("finished"),"finished seven with nonzero result");
   await check("finished game: 35000 total contributions and withdrawals, 0 remaining but nonzero balances",async()=>{
-    const data=await evalJS(device,`(()=>{const v=${visibility};return {counts:[...document.querySelectorAll('#stat-buy-in,#stat-cash-out')].filter(v).map(e=>e.innerText),profits:[...document.querySelectorAll('#players-wrap [data-player-profit]')].filter(v).map(e=>e.innerText),mutations:[...document.querySelectorAll('#players-wrap .row-action,#session-add-player-btn,#finish-session-btn')].filter(v).length}})()`);
-    assert.deepEqual(data.counts.map(digits),["35000","35000"]);assert.ok(data.profits.some(s=>digits(s)==="6000"||digits(s)==="600000"),JSON.stringify(data));assert.equal(data.mutations,0);
-    // A completed game's primary KPI must not be a misleading zero remainder.
-    const primary=await evalJS(device,`(()=>{const v=${visibility};const p=document.querySelector('#stat-total-chips-card');return p&&v(p)?p.innerText:''})()`);
-    assert.ok(!primary||!/(^|\n)0\s*$/.test(primary),"finished screen still emphasizes the zero chips-on-table card: "+primary);
+    const data=await evalJS(device,`(()=>{const v=${visibility};return {counts:[...document.querySelectorAll('#stat-buy-in,#stat-cash-out')].filter(v).map(e=>e.innerText),profits:[...document.querySelectorAll('#session-finished-preview .settlement-balance-row')].filter(v).map(e=>{const amount=e.querySelector('strong');return {name:e.querySelector('span').innerText,amount:amount.innerText,tone:amount.className}}),mutations:[...document.querySelectorAll('#players-wrap .row-action,#session-add-player-btn,#finish-session-btn')].filter(v).length}})()`);
+    assert.deepEqual(data.counts.map(digits),["35000","35000"]);assert.equal(data.mutations,0);
+    assert.equal(data.profits.length,7,JSON.stringify(data));
+    const moneyText=s=>s.replace(/\s+/g,'').replace(/₽$/,'').replace('−','-');
+    const actual=Object.fromEntries(data.profits.map(x=>[x.name,{amount:moneyText(x.amount),tone:x.tone}]));
+    const expected=Object.fromEntries(names.map((name,i)=>{const amount=[-3000,6000,0,0,0,-1000,-2000][i];return[name,{amount:amount>0?"+"+amount:String(amount),tone:amount>0?"profit-positive":amount<0?"profit-negative":"profit-neutral"}]}));
+    assert.deepEqual(actual,expected,"all seven inline player balances, signs and neutral zero must match the ledger");
+    // A completed game's primary KPI must be nonzero total contributed money;
+    // a small neutral zero remainder may stay visible as secondary context.
+    const summary=await evalJS(device,`(()=>{const v=${visibility},hero=document.getElementById('stat-total-money'),rem=document.getElementById('stat-total-chips');const size=e=>e?parseFloat(getComputedStyle(e).fontSize):0;return{hero:v(hero)?hero.innerText:'',heroSize:size(hero),remainder:v(rem)?rem.innerText:'',remainderSize:size(rem),warn:rem?.closest('.stat')?.classList.contains('on-table-warning'),clear:rem?.closest('.stat')?.classList.contains('on-table-clear')}})()`);
+    assert.equal(digits(summary.hero),"35000",JSON.stringify(summary));
+    if(summary.remainder){assert.equal(digits(summary.remainder),"0");assert.ok(summary.heroSize>=summary.remainderSize*1.35,JSON.stringify(summary));assert.equal(summary.warn,false);assert.equal(summary.clear,false);}
+    return JSON.stringify(summary);
   });
   await check("finished game shows inline settlement, no separate calculations CTA",async()=>{const data=await evalJS(device,`(()=>{const v=${visibility};return{cta:v(document.getElementById("session-open-results-btn")),panel:v(document.querySelector("#session-finished-preview"))||v(document.querySelector("#session-settlement-panel")),transfers:[...document.querySelectorAll("#session-finished-preview .settlement-transfer-row,#settlement-wrap .settlement-transfer-row")].filter(v).length}})()`);assert.equal(data.cta,false);assert.equal(data.panel,true);assert.ok(data.transfers>=1);await noDuplicateId(device);});
   await navigate(device,"/session/"+ids.finished+"/results",`(async()=>{const s=${stateExpr};return ["results","session"].includes(document.body.dataset.screen)&&s.session?.id===${JSON.stringify(ids.finished)}&&s.sessionDataSource==="server"&&!!document.querySelector('#settlement-wrap .settlement-transfer-row')})()`,"finished settlement results");
@@ -211,9 +221,36 @@ try {
     const detail=await evalJS(device,`(()=>{const v=${visibility};const e=document.getElementById(${JSON.stringify(info.id)});const g=e?.querySelector('.stats-detail-grid');return {visible:v(e),items:[...(g?.children||[])].filter(v).length,profile:v(e?.querySelector('[data-stat-open-player]')),text:g?.innerText}})()`);
     assert.equal(detail.visible,true);assert.ok(detail.items>=5,JSON.stringify(detail));assert.equal(detail.profile,true);await noOverflow(device);await noDuplicateId(device);
   });
+  await check("temporary statistics failure retains expanded cached metrics and visible retry",async()=>{
+    const previous=await evalJS(device,`document.querySelector('[data-stats-toggle][aria-expanded=true]')?.dataset.statsToggle`);assert.ok(previous);
+    viewFailure=true;
+    try {
+      await evalJS(device,`(async()=>{await (await import('/static/js/ui/player.js')).loadPlayersStatsPage();return true})()`);
+      const observed=await evalJS(device,`(async()=>{const s=${stateExpr},e=document.querySelector('#players-stats-cache-status');return {status:s.playersStatsViewStatus,count:s.playersStatsRows.length,hidden:e.hidden,retry:!!e.querySelector('button'),expanded:document.querySelector('[data-stats-toggle][aria-expanded=true]')?.dataset.statsToggle}})()`);
+      assert.deepEqual(observed,{status:"cached",count:7,hidden:false,retry:true,expanded:previous});
+    } finally {viewFailure=false;}
+  });
   await metrics(device,390,844);
+  await navigate(device,"/player/"+available[0].player_id,`(async()=>{const s=${stateExpr};return document.body.dataset.screen==="player"&&s.authChecked&&s.playerDetailViewStatus==="fresh"})()`,"fresh player detail");
+  await check("healthy player detail hides informational view bar; stale data remains actionable",async()=>{
+    const fresh=await evalJS(device,`(()=>{const e=document.querySelector('#player-detail-cache-status');return {hidden:e.hidden,text:e.textContent}})()`);assert.equal(fresh.hidden,true);assert.match(fresh.text,/\d{2}\.\d{2}\.\d{4}/);
+    viewFailure=true;
+    try {
+      await evalJS(device,`(async()=>{const s=${stateExpr};await(await import('/static/js/ui/player.js')).loadPlayerDetail(s.selectedPlayerId,{replace:true,preserveFilters:true});return true})()`);
+      const stale=await evalJS(device,`(async()=>{const s=${stateExpr},e=document.querySelector('#player-detail-cache-status');return {status:s.playerDetailViewStatus,hidden:e.hidden,retry:!!e.querySelector('button'),retained:!!s.selectedPlayerDetail}})()`);
+      assert.deepEqual(stale,{status:"cached",hidden:false,retry:true,retained:true});
+    } finally {viewFailure=false;}
+  });
   await navigate(device,"/",`(async()=>{const s=${stateExpr};return document.body.dataset.screen==="lobby"&&s.authChecked&&s.lobbyViewStatus==="fresh"})()`,"healthy lobby");
   await check("healthy lobby hides informational synchronization bars",async()=>{const shown=await evalJS(device,`(()=>{const v=${visibility};return ["#global-sync-bar","#lobby-cache-status"].filter(s=>v(document.querySelector(s)))})()`);assert.deepEqual(shown,[]);});
+  await check("temporary lobby failure preserves cached session list and visible retry",async()=>{
+    const before=await evalJS(device,`(async()=>{const s=${stateExpr};return s.overviewSessionPageItems.map(x=>x.session_id)})()`);assert.ok(before.length>0);
+    viewFailure=true;
+    try {
+      await evalJS(device,`(async()=>{await(await import('/static/js/ui/lobby.js')).loadSessions();return true})()`);
+      const stale=await evalJS(device,`(async()=>{const s=${stateExpr},e=document.querySelector('#lobby-cache-status');return{status:s.lobbyViewStatus,ids:s.overviewSessionPageItems.map(x=>x.session_id),hidden:e.hidden,retry:!!e.querySelector('button')}})()`);assert.deepEqual(stale,{status:"cached",ids:before,hidden:false,retry:true});
+    } finally {viewFailure=false;}
+  });
   await navigate(device,"/session/"+ids.empty,rows("empty"),"empty active fixture");
   await check("empty game: no phantom rows, add-player enabled, zero remainder genuine",async()=>{
     assert.equal(await evalJS(device,`(()=>{const v=${visibility};const e=document.querySelector('#session-add-player-btn');return v(e)&&!e.disabled&&document.querySelectorAll('#players-wrap .player-row').length===0})()`),true);

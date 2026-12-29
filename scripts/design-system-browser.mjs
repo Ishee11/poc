@@ -157,6 +157,7 @@ try {
     await until(device,'document.body.dataset.screen==="lobby" && document.querySelector("#lobby-latest-chip-rate").textContent.includes("фишка")',"active lobby");
     await until(device,'/Обновлено/.test(document.querySelector("#lobby-cache-status").textContent)',"fresh lobby data");
     assert.match(await evalJS(device,'document.querySelector("#lobby-cache-status").textContent'),/\d{2}\.\d{2}\.\d{4}/);
+    assert.equal(await evalJS(device,'document.querySelector("#lobby-cache-status").hidden'),true);
     assert.ok(await evalJS(device,'document.querySelector(".lobby-connect-panel").getBoundingClientRect().height')<=245,"compact active card");
     if (width>=600) assert.ok(await evalJS(device,'document.querySelector(".lobby-start-panel").getBoundingClientRect().height')<120,"no stretched start card");
     assert.equal(await evalJS(device,'document.documentElement.scrollWidth <= innerWidth+1'),true);

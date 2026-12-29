@@ -29,7 +29,9 @@ export function overlayPendingSessions(serverRows, pendingRows, filter="all", in
 function describeLobby(status, at) {
   state.lobbyViewStatus=status;
   const el=document.getElementById("lobby-cache-status");if(!el)return;
-  el.hidden=false;el.replaceChildren();
+  // Keep the verified timestamp available to diagnostics, but avoid a
+  // permanent status strip when there is no action to take.
+  el.hidden=status==="fresh";el.replaceChildren();
   const key=status==="fresh"?"sync.viewFresh":status==="cached"?"sync.viewCached":status==="loading"?"sync.viewLoading":"sync.viewUnavailable";
   el.append(document.createTextNode(t(key,{time:at?formatDate(at):"—"})));
   if(status==="cached"||status==="unavailable"){

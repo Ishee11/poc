@@ -173,7 +173,9 @@ export function renderPlayersOverview() {
 function indicateView(id,status,at,retry) {
   const el=document.getElementById(id);if(!el)return;
   const key=status==="fresh"?"sync.viewFresh":status==="cached"?"sync.viewCached":status==="loading"?"sync.viewLoading":"sync.viewUnavailable";
-  el.hidden=false;el.replaceChildren(document.createTextNode(t(key,{time:at?formatDate(at):"—"})));
+  // Verified fresh data needs no main-screen status strip. Cached,
+  // unavailable and loading states still explain what is happening.
+  el.hidden=status==="fresh";el.replaceChildren(document.createTextNode(t(key,{time:at?formatDate(at):"—"})));
   if(retry&&(status==="cached"||status==="unavailable")){
     const button=document.createElement("button");button.type="button";button.className="secondary";button.textContent=t("sync.viewRetry");button.onclick=retry;el.append(" ",button);
   }
