@@ -24,10 +24,11 @@ var (
 	ErrSessionExpensesClosed = errors.New("session expenses closed")
 	ErrInvalidMoney          = errors.New("invalid money")
 
-	ErrInvalidOperationType       = errors.New("invalid operation type")
-	ErrInvalidReference           = errors.New("invalid reference")
-	ErrOperationNotFound          = errors.New("operation not found")
-	ErrOperationAlreadyReversed   = errors.New("operation already reversed")
+	ErrInvalidOperationType     = errors.New("invalid operation type")
+	ErrInvalidReference         = errors.New("invalid reference")
+	ErrOperationNotFound        = errors.New("operation not found")
+	ErrOperationAlreadyReversed = errors.New("operation already reversed")
+
 	ErrInvalidRequestID           = errors.New("invalid request id")
 	ErrDuplicateRequest           = errors.New("duplicate request")
 	ErrIdempotencyPayloadMismatch = errors.New("idempotency payload mismatch")

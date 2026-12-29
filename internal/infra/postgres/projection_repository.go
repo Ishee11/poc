@@ -165,7 +165,7 @@ func (r *ProjectionRepository) ListBySession(
 	ctx := context.Background()
 
 	rows, err := tx.Query(ctx, `
-		SELECT id, session_id, type, player_id, chips, created_at, reference_id, request_id
+		SELECT id, session_id, type, player_id, chips, created_at, reference_id, request_id, occurred_at
 		FROM operations
 		WHERE session_id = $1
 		ORDER BY created_at DESC, id DESC

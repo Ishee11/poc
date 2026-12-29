@@ -28,22 +28,24 @@ func (r *SessionRepository) FindByID(
 	ctx := context.Background()
 
 	row := tx.QueryRow(ctx, `
-		SELECT id, chip_rate, big_blind, currency, status, created_at, finished_at, expenses_closed, total_buy_in, total_cash_out
-		FROM sessions
+		SELECT id, chip_rate, big_blind, currency, status, created_at, finished_at, expenses_closed, total_buy_in, total_cash_out,
+            started_occurred_at, CASE WHEN status='finished' AND finished_at=finish_occurred_recorded_at THEN finished_occurred_at END
+        FROM sessions
 		WHERE id = $1
 `, sessionID)
 
 	var (
-		id             string
-		chipRate       int64
-		bigBlind       int64
-		currency       entity.Currency
-		status         string
-		createdAt      time.Time
-		finishedAt     *time.Time
-		expensesClosed bool
-		totalBuyIn     int64
-		totalCashOut   int64
+		id                                    string
+		chipRate                              int64
+		bigBlind                              int64
+		currency                              entity.Currency
+		status                                string
+		createdAt                             time.Time
+		finishedAt                            *time.Time
+		expensesClosed                        bool
+		totalBuyIn                            int64
+		totalCashOut                          int64
+		startedOccurredAt, finishedOccurredAt *time.Time
 	)
 
 	err := row.Scan(
@@ -57,6 +59,7 @@ func (r *SessionRepository) FindByID(
 		&expensesClosed,
 		&totalBuyIn,
 		&totalCashOut,
+		&startedOccurredAt, &finishedOccurredAt,
 	)
 
 	if err != nil {
@@ -71,7 +74,7 @@ func (r *SessionRepository) FindByID(
 		return nil, err
 	}
 
-	return entity.RestoreSession(
+	restored := entity.RestoreSession(
 		entity.SessionID(id),
 		rate,
 		bigBlind,
@@ -82,7 +85,10 @@ func (r *SessionRepository) FindByID(
 		expensesClosed,
 		totalBuyIn,
 		totalCashOut,
-	), nil
+	)
+	restored.SetStartedOccurredAt(startedOccurredAt)
+	restored.SetFinishedOccurredAt(finishedOccurredAt)
+	return restored, nil
 }
 
 // --- Writer ---
@@ -96,12 +102,14 @@ func (r *SessionRepository) Save(
 
 	_, err := tx.Exec(ctx, `
 		INSERT INTO sessions (
-			id, chip_rate, big_blind, currency, status, created_at, finished_at, expenses_closed, total_buy_in, total_cash_out
+			id, chip_rate, big_blind, currency, status, created_at, finished_at, expenses_closed, total_buy_in, total_cash_out, started_occurred_at, finished_occurred_at, finish_occurred_recorded_at
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,$11,$12,$7)
 		ON CONFLICT (id) DO UPDATE SET
 			status = EXCLUDED.status,
 			finished_at = EXCLUDED.finished_at,
+ finished_occurred_at = EXCLUDED.finished_occurred_at,
+ finish_occurred_recorded_at = EXCLUDED.finish_occurred_recorded_at,
 			expenses_closed = EXCLUDED.expenses_closed,
 			total_buy_in = EXCLUDED.total_buy_in,
 			total_cash_out = EXCLUDED.total_cash_out
@@ -116,6 +124,7 @@ func (r *SessionRepository) Save(
 		session.ExpensesClosed(),
 		session.TotalBuyIn(),
 		session.TotalCashOut(),
+		session.StartedOccurredAt(), session.FinishedOccurredAt(),
 	)
 
 	return err
@@ -129,8 +138,9 @@ func (r *SessionRepository) FindByIDForUpdate(
 	row := tx.QueryRow(
 		context.Background(),
 		`
-		SELECT id, chip_rate, big_blind, currency, status, created_at, finished_at, expenses_closed, total_buy_in, total_cash_out
-		FROM sessions
+		SELECT id, chip_rate, big_blind, currency, status, created_at, finished_at, expenses_closed, total_buy_in, total_cash_out,
+            started_occurred_at, CASE WHEN status='finished' AND finished_at=finish_occurred_recorded_at THEN finished_occurred_at END
+        FROM sessions
 		WHERE id = $1
 		FOR UPDATE
 		`,
@@ -138,16 +148,17 @@ func (r *SessionRepository) FindByIDForUpdate(
 	)
 
 	var (
-		sessionID      entity.SessionID
-		chipRate       int64
-		bigBlind       int64
-		currency       entity.Currency
-		status         entity.Status
-		createdAt      time.Time
-		finishedAt     *time.Time
-		expensesClosed bool
-		totalBuyIn     int64
-		totalCashOut   int64
+		sessionID                             entity.SessionID
+		chipRate                              int64
+		bigBlind                              int64
+		currency                              entity.Currency
+		status                                entity.Status
+		createdAt                             time.Time
+		finishedAt                            *time.Time
+		expensesClosed                        bool
+		totalBuyIn                            int64
+		totalCashOut                          int64
+		startedOccurredAt, finishedOccurredAt *time.Time
 	)
 
 	err := row.Scan(
@@ -161,6 +172,7 @@ func (r *SessionRepository) FindByIDForUpdate(
 		&expensesClosed,
 		&totalBuyIn,
 		&totalCashOut,
+		&startedOccurredAt, &finishedOccurredAt,
 	)
 
 	if err != nil {
@@ -175,7 +187,7 @@ func (r *SessionRepository) FindByIDForUpdate(
 		return nil, err
 	}
 
-	return entity.RestoreSession(
+	restored := entity.RestoreSession(
 		sessionID,
 		rate,
 		bigBlind,
@@ -186,15 +198,18 @@ func (r *SessionRepository) FindByIDForUpdate(
 		expensesClosed,
 		totalBuyIn,
 		totalCashOut,
-	), nil
+	)
+	restored.SetStartedOccurredAt(startedOccurredAt)
+	restored.SetFinishedOccurredAt(finishedOccurredAt)
+	return restored, nil
 }
 
 // CreateOnly never upserts a client-selected session identity.
 func (r *SessionRepository) CreateOnly(tx usecase.Tx, s *entity.Session) error {
 	tag, err := tx.Exec(context.Background(), `
-        INSERT INTO sessions (id, chip_rate, big_blind, currency, status, created_at, total_buy_in, total_cash_out)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING
-    `, s.ID(), s.ChipRate().Value(), s.BigBlind(), s.Currency(), s.Status(), s.CreatedAt(), s.TotalBuyIn(), s.TotalCashOut())
+        INSERT INTO sessions (id, chip_rate, big_blind, currency, status, created_at, total_buy_in, total_cash_out, started_occurred_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO NOTHING
+    `, s.ID(), s.ChipRate().Value(), s.BigBlind(), s.Currency(), s.Status(), s.CreatedAt(), s.TotalBuyIn(), s.TotalCashOut(), s.StartedOccurredAt())
 	if err != nil {
 		return err
 	}

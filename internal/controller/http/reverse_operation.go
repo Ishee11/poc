@@ -53,6 +53,7 @@ func (h *OperationHandler) ReverseOperation(w http.ResponseWriter, r *http.Reque
 	}
 
 	ack, err := h.reverseOperationUC.Execute(r.Context(), command.ReverseOperationCommand{
+		OccurredAt:        replayOccurredAt(r, req.OccurredAt),
 		RequestID:         req.RequestID,
 		SessionID:         sessionID,
 		TargetOperationID: entity.OperationID(req.TargetOperationID),

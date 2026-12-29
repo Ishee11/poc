@@ -54,6 +54,13 @@ func (uc *FinishSessionUseCase) Execute(ctx context.Context, cmd command.FinishS
 			if !ok {
 				return entity.ErrIdempotencyPayloadMismatch
 			}
+			session, err := uc.sessionLocker.FindByIDForUpdate(tx, cmd.SessionID)
+			if err != nil {
+				return err
+			}
+			if !compatibleOccurredAt(session.FinishedOccurredAt(), cmd.OccurredAt) {
+				return entity.ErrIdempotencyPayloadMismatch
+			}
 			return nil
 		}
 		return uc.execute(tx, cmd)
@@ -86,10 +93,16 @@ func (uc *FinishSessionUseCase) execute(tx Tx, cmd command.FinishSessionCommand)
 	}
 
 	finishedAt := time.Now()
+	occurred := acceptedOccurredAt(cmd.OccurredAt, finishedAt)
+	// Do not paint a negative game duration if the device clock changed.
+	if start := session.StartedOccurredAt(); start != nil && occurred != nil && occurred.Before(*start) {
+		occurred = nil
+	}
 	if err := session.Finish(finishedAt); err != nil {
 		return err
 	}
 
+	session.SetFinishedOccurredAt(occurred)
 	if err := uc.sessionWriter.Save(tx, session); err != nil {
 		return err
 	}

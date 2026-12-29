@@ -35,9 +35,9 @@ func (r *OperationRepository) Save(
 			type,
 			chips,
 			reference_id,
-			created_at
+			created_at, occurred_at
 		)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
 		ON CONFLICT (request_id) DO NOTHING
 	`,
 		op.ID(),
@@ -48,6 +48,7 @@ func (r *OperationRepository) Save(
 		op.Chips(),
 		op.ReferenceID(),
 		op.CreatedAt(),
+		op.OccurredAt(),
 	)
 
 	if err != nil {
@@ -72,7 +73,7 @@ func (r *OperationRepository) GetByRequestID(
 	ctx := context.Background()
 
 	row := tx.QueryRow(ctx, `
-		SELECT id, session_id, type, player_id, chips, created_at, reference_id, request_id
+		SELECT id, session_id, type, player_id, chips, created_at, reference_id, request_id, occurred_at
 		FROM operations
 		WHERE request_id = $1
 	`, requestID)
@@ -90,7 +91,7 @@ func (r *OperationRepository) GetByID(
 	ctx := context.Background()
 
 	row := tx.QueryRow(ctx, `
-		SELECT id, session_id, type, player_id, chips, created_at, reference_id, request_id
+		SELECT id, session_id, type, player_id, chips, created_at, reference_id, request_id, occurred_at
 		FROM operations
 		WHERE id = $1
 	`, id)
@@ -110,6 +111,7 @@ func scanOperation(row pgx.Row) (*entity.Operation, error) {
 		createdAt   time.Time
 		referenceID *string
 		requestID   string
+		occurredAt  *time.Time
 	)
 
 	err := row.Scan(
@@ -120,7 +122,7 @@ func scanOperation(row pgx.Row) (*entity.Operation, error) {
 		&chips,
 		&createdAt,
 		&referenceID,
-		&requestID,
+		&requestID, &occurredAt,
 	)
 
 	if err != nil {
@@ -132,7 +134,7 @@ func scanOperation(row pgx.Row) (*entity.Operation, error) {
 
 	// обычная операция
 	if opType != string(entity.OperationReversal) {
-		return entity.NewOperation(
+		op, err := entity.NewOperation(
 			entity.OperationID(id),
 			requestID,
 			entity.SessionID(sessionID),
@@ -141,6 +143,10 @@ func scanOperation(row pgx.Row) (*entity.Operation, error) {
 			chips,
 			createdAt,
 		)
+		if err == nil {
+			op.SetOccurredAt(occurredAt)
+		}
+		return op, err
 	}
 
 	// reversal
@@ -148,7 +154,7 @@ func scanOperation(row pgx.Row) (*entity.Operation, error) {
 		return nil, entity.ErrInvalidReference
 	}
 
-	return entity.NewReversalOperation(
+	op, err := entity.NewReversalOperation(
 		entity.OperationID(id),
 		requestID,
 		entity.SessionID(sessionID),
@@ -157,6 +163,10 @@ func scanOperation(row pgx.Row) (*entity.Operation, error) {
 		entity.OperationID(*referenceID),
 		createdAt,
 	)
+	if err == nil {
+		op.SetOccurredAt(occurredAt)
+	}
+	return op, err
 }
 
 // --- ExistsReversal ---

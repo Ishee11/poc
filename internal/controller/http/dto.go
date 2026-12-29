@@ -8,15 +8,17 @@ import (
 )
 
 type StartSessionRequest struct {
-	ClientID string `json:"client_id,omitempty"`
-	ChipRate int64  `json:"chip_rate"`
-	BigBlind int64  `json:"big_blind"`
-	Currency string `json:"currency"`
+	OccurredAt *time.Time `json:"occurred_at,omitempty"`
+	ClientID   string     `json:"client_id,omitempty"`
+	ChipRate   int64      `json:"chip_rate"`
+	BigBlind   int64      `json:"big_blind"`
+	Currency   string     `json:"currency"`
 }
 
 type FinishSessionRequest struct {
-	RequestID string `json:"request_id"`
-	SessionID string `json:"session_id"`
+	OccurredAt *time.Time `json:"occurred_at,omitempty"`
+	RequestID  string     `json:"request_id"`
+	SessionID  string     `json:"session_id"`
 }
 
 type ErrorResponse struct {
@@ -26,22 +28,25 @@ type ErrorResponse struct {
 }
 
 type ReverseOperationRequest struct {
-	RequestID         string `json:"request_id" example:"req-123"`
-	TargetOperationID string `json:"target_operation_id" example:"op-456"`
+	OccurredAt        *time.Time `json:"occurred_at,omitempty"`
+	RequestID         string     `json:"request_id" example:"req-123"`
+	TargetOperationID string     `json:"target_operation_id" example:"op-456"`
 }
 
 type BuyInRequest struct {
-	RequestID string `json:"request_id" example:"req-123"`
-	SessionID string `json:"session_id" example:"session-1"`
-	PlayerID  string `json:"player_id" example:"player-1"`
-	Chips     int64  `json:"chips" example:"1000"`
+	OccurredAt *time.Time `json:"occurred_at,omitempty"`
+	RequestID  string     `json:"request_id" example:"req-123"`
+	SessionID  string     `json:"session_id" example:"session-1"`
+	PlayerID   string     `json:"player_id" example:"player-1"`
+	Chips      int64      `json:"chips" example:"1000"`
 }
 
 type CashOutRequest struct {
-	RequestID string `json:"request_id" example:"req-123"`
-	SessionID string `json:"session_id" example:"session-1"`
-	PlayerID  string `json:"player_id" example:"player-1"`
-	Chips     int64  `json:"chips" example:"500"`
+	OccurredAt *time.Time `json:"occurred_at,omitempty"`
+	RequestID  string     `json:"request_id" example:"req-123"`
+	SessionID  string     `json:"session_id" example:"session-1"`
+	PlayerID   string     `json:"player_id" example:"player-1"`
+	Chips      int64      `json:"chips" example:"500"`
 }
 
 type OperationAcknowledgement = usecase.OperationAcknowledgement
@@ -107,12 +112,13 @@ type RegisterRequest struct {
 }
 
 type AuthConfigResponse struct {
-	OfflineFirstVersion int    `json:"offline_first_version,omitempty"`
-	Enabled             bool   `json:"enabled"`
-	OpenRegistration    bool   `json:"open_registration"`
-	TelegramEnabled     bool   `json:"telegram_enabled"`
-	TelegramBotEnabled  bool   `json:"telegram_bot_enabled"`
-	TelegramBotUsername string `json:"telegram_bot_username,omitempty"`
+	OfflineTimestampVersion int    `json:"offline_timestamp_version,omitempty"`
+	OfflineFirstVersion     int    `json:"offline_first_version,omitempty"`
+	Enabled                 bool   `json:"enabled"`
+	OpenRegistration        bool   `json:"open_registration"`
+	TelegramEnabled         bool   `json:"telegram_enabled"`
+	TelegramBotEnabled      bool   `json:"telegram_bot_enabled"`
+	TelegramBotUsername     string `json:"telegram_bot_username,omitempty"`
 }
 
 type AuthUserResponse struct {

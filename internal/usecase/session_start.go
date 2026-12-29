@@ -65,8 +65,12 @@ func (uc *StartSessionUseCase) Execute(ctx context.Context, cmd command.StartSes
 				return nil
 			}
 			// A replay must not recreate a removed session or reopen a finished one.
-			if _, err := uc.sessionReader.FindByID(tx, entity.SessionID(cmd.ClientID)); err != nil {
+			session, err := uc.sessionReader.FindByID(tx, entity.SessionID(cmd.ClientID))
+			if err != nil {
 				return err
+			}
+			if !compatibleOccurredAt(session.StartedOccurredAt(), cmd.OccurredAt) {
+				return entity.ErrIdempotencyPayloadMismatch
 			}
 			result = entity.SessionID(cmd.ClientID)
 			return nil
@@ -112,7 +116,10 @@ func (uc *StartSessionUseCase) execute(tx Tx, cmd command.StartSessionCommand) (
 		id = uc.idGenerator.New()
 	}
 
-	session := entity.NewSession(id, rate, cmd.BigBlind, cmd.Currency, time.Now())
+	now := time.Now()
+	occurred := acceptedOccurredAt(cmd.OccurredAt, now)
+	session := entity.NewSession(id, rate, cmd.BigBlind, cmd.Currency, now)
+	session.SetStartedOccurredAt(occurred)
 
 	if err := uc.sessionCreator.CreateOnly(tx, session); err != nil {
 		return "", err

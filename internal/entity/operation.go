@@ -20,6 +20,7 @@ type Operation struct {
 	playerID      PlayerID
 	chips         int64
 	createdAt     time.Time
+	occurredAt    *time.Time
 	referenceID   *OperationID
 	requestID     string
 }
@@ -122,3 +123,7 @@ func (o *Operation) CreatedAt() time.Time {
 func (o *Operation) RequestID() string {
 	return o.requestID
 }
+
+// OccurredAt is optional client-observed time, never a ledger ordering key.
+func (o *Operation) OccurredAt() *time.Time     { return o.occurredAt }
+func (o *Operation) SetOccurredAt(t *time.Time) { o.occurredAt = t }

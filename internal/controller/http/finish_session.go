@@ -50,8 +50,9 @@ func (h *SessionHandler) FinishSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	err := h.finishSessionUC.Execute(r.Context(), command.FinishSessionCommand{
-		RequestID: req.RequestID,
-		SessionID: entity.SessionID(req.SessionID),
+		OccurredAt: replayOccurredAt(r, req.OccurredAt),
+		RequestID:  req.RequestID,
+		SessionID:  entity.SessionID(req.SessionID),
 	})
 
 	if err != nil {
