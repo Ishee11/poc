@@ -115,25 +115,40 @@ const contrast = (a,b) => {
   const x=lum(a),y=lum(b);
   return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);
 };
-const ready = t => until(t, 'document.querySelectorAll("#players-wrap .player-row").length===7 && document.querySelector("#session-action-mode-rebuy").getAttribute("aria-pressed")==="true"', "synthetic table");
-const selectedMark = t => evalJS(t,`[...document.querySelectorAll(".session-action-switch button")].map(b=>[b.getAttribute("aria-pressed"),getComputedStyle(b.querySelector(".mode-check")).visibility,b.querySelector(".mode-check").getAttribute("aria-hidden")])`);
+const ready = t => until(t, 'document.querySelectorAll("#players-wrap .player-row").length===7 && !!document.querySelector("[data-session-open-player]")', "synthetic table");
 const tapMobileOrClick = async(t,width,selector) => width<600 ? tap(t,selector) : evalJS(t,`document.querySelector(${JSON.stringify(selector)}).click()`);
+const enterAmount=(t,value)=>evalJS(t,`(()=>{const e=document.querySelector('#modal-form input[name=chips]');e.value=${JSON.stringify(String(value))};e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+const playerTrigger='[data-session-open-player]';
+const cashoutAction='[data-session-sheet-action="cashout"]';
 try {
   for (const [width,height] of [[390,844],[1440,900]]) {
     const device = await tab(width,height);
     await ready(device);
-    assert.deepEqual(await selectedMark(device), [["true","visible","true"],["false","hidden","true"]]);
     assert.match(await evalJS(device,'document.querySelector("#stat-chip-rate").textContent'),/1\s*₽\s*=\s*1 фишка/);
     const pluralRates=await evalJS(device,`import('/static/js/utils.js').then(m=>[2,5,21,111].map(n=>m.formatChipRate(n,"RUB")))`);
     assert.deepEqual(pluralRates,['1 ₽ = 2 фишки','1 ₽ = 5 фишек','1 ₽ = 21 фишка','1 ₽ = 111 фишек']);
+    await tapMobileOrClick(device,width,'#session-buy-in-default-btn');
+    await until(device,'!!document.querySelector("#modal-form input[name=chips]")',"explicit standard setup");
+    await enterAmount(device,1500);
+    await tapMobileOrClick(device,width,'#modal-confirm-btn');
+    await until(device,'document.querySelector("#modal-root").hidden',"standard saved");
     await cdp('Emulation.setEmulatedMedia',{features:[{name:'forced-colors',value:'active'}]},device);
-    assert.deepEqual(await selectedMark(device), [["true","visible","true"],["false","hidden","true"]]);
-    await tapMobileOrClick(device,width,'#session-action-mode-cash-out');
-    assert.deepEqual(await selectedMark(device), [["false","hidden","true"],["true","visible","true"]]);
+    // The global mode no longer exists. Distinct actions must remain legible
+    // by their explicit names and amounts without relying on colored fills.
+    await tapMobileOrClick(device,width,playerTrigger);
+    await until(device,'!!document.querySelector(".session-player-sheet")',"player actions in forced colors");
+    const actions=await evalJS(device,`[...document.querySelectorAll(".session-player-sheet [data-session-sheet-action]")].filter(e=>!e.closest('[hidden]')&&e.getClientRects().length).map(e=>[e.dataset.sessionSheetAction,e.innerText.trim()])`);
+    const labels=Object.fromEntries(actions);
+    assert.deepEqual(Object.keys(labels).sort(),["cashout","double","other","standard"]);
+    assert.ok(Object.values(labels).every(Boolean)&&new Set(Object.values(labels)).size===4);
+    assert.match(labels.standard,/1[\s\u00a0]500/);
+    assert.match(labels.double,/3[\s\u00a0]000/);
+    assert.match(labels.cashout,/к[эе]ш.?аут|вывести/i);
+    assert.equal(await evalJS(device,`[...document.querySelectorAll("[data-session-action-mode]")].some(e=>!e.closest('[hidden]')&&e.getClientRects().length>0)`),false);
     await cdp('Emulation.setEmulatedMedia',{features:[{name:'forced-colors',value:'none'}]},device);
 
-    await tapMobileOrClick(device,width,'#players-wrap .cash-out-action:not([hidden])');
-    await until(device,'!document.querySelector("#modal-root").hidden','cash out dialog');
+    await tapMobileOrClick(device,width,cashoutAction);
+    await until(device,'!!document.querySelector("#modal-form input[name=chips]")','cash out dialog');
     assert.equal(posts,0);
     assert.equal(await evalJS(device,'[...document.querySelectorAll("#players-wrap button")].some(b=>b.dataset.loading==="true")'),false);
     assert.equal(await evalJS(device,'document.querySelector(".app").inert'),true);
@@ -143,9 +158,10 @@ try {
     assert.ok(contrast(fields.color,fields.modalColor)>=3,"Editable field boundary contrast");
     assert.equal(fields.max,"35000");
     assert.ok(fields.height>=44);
-    const preset='[data-modal-preset-value="35000"]';
-    assert.match(await evalJS(device,`document.querySelector('${preset}').textContent`),/Весь остаток стола · 35[\s\u00a0]000/);
-    await tapMobileOrClick(device,width,preset);
+    assert.equal(await evalJS(device,'document.querySelector("#modal-form input[name=chips]").value'),"","cash-out starts blank");
+    assert.equal(await evalJS(device,`!!document.querySelector('[data-modal-preset-value="35000"]')`),false,
+      "full table shortcut only belongs to the last player");
+    await enterAmount(device,35000);
     assert.equal(await evalJS(device,'document.querySelector("#modal-form input[name=chips]").value'),"35000");
     assert.match(await evalJS(device,'document.getElementById("modal-confirm-btn").textContent'),/35[\s\u00a0]000/);
     // A mobile tap also moves :hover. Chromium reports fractional rounding
@@ -162,7 +178,7 @@ try {
       await Promise.allSettled(finite.map(a=>a.finished));
       await frame();
       await frame();
-      return [...root.querySelectorAll("button:not([hidden])")].map(e=>{
+      return [...root.querySelectorAll("button:not([hidden])")].filter(e=>!e.closest("[hidden]")&&e.getClientRects().length).map(e=>{
         const r=e.getBoundingClientRect();
         return {text:e.textContent,width:r.width,height:r.height};
       });
@@ -170,7 +186,7 @@ try {
     assert.ok(buttonSizes.length > 0 && buttonSizes.every(e=>Math.min(e.width,e.height)>=44),
       "Modal targets must be at least 44 CSS px: "+JSON.stringify(buttonSizes));
     assert.equal(await evalJS(device,`(()=>{const e=document.querySelector("#modal-form input[name=chips]");e.value="35001";e.dispatchEvent(new Event('input',{bubbles:true}));return e.validity.rangeOverflow})()`),true);
-    assert.equal(posts,0,"preview, mode and preset do not write");
+    assert.equal(posts,0,"preview, nominal setup and unconfirmed amount do not write");
     await tapMobileOrClick(device,width,'#modal-cancel-btn');
     assert.equal(posts,0);
     await cdp('Page.navigate',{url:origin+'/'},device);
@@ -195,7 +211,7 @@ try {
   }
   assert.equal(posts,0);
   assert.deepEqual(exceptions,[]);
-  console.log("PASS: active mode in forced colors, amount field contrast and limits, no premature writes or spinner, locale/plural, compact lobby and visible focus (390×844, 1440×900).");
+  console.log("PASS: distinct player actions in forced colors, amount field contrast and limits, no premature writes or spinner, locale/plural, compact lobby and visible focus (390×844, 1440×900).");
 } finally {
   try {
     proc.kill("SIGTERM");
