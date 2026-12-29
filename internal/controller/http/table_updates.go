@@ -149,7 +149,7 @@ func (h *SessionHandler) WatchTable(w http.ResponseWriter, r *http.Request) {
 		_, err := fmt.Fprint(w, frame)
 		return err == nil && rc.Flush() == nil
 	}
-	if !writeFrame("retry: 3000\nevent: table\ndata: {\"kind\":\"ready\"}\n\n") {
+	if !writeFrame("retry: 3000\nevent: ready\ndata: {}\n\nevent: table\ndata: {\"kind\":\"ready\"}\n\n") {
 		return
 	}
 	ticker := time.NewTicker(5 * time.Second)
@@ -180,7 +180,7 @@ func (h *SessionHandler) WatchTable(w http.ResponseWriter, r *http.Request) {
 				}
 				lastCheck = time.Now()
 			}
-			if !writeFrame(": heartbeat\n\n") {
+			if !writeFrame("event: heartbeat\ndata: {}\n\n") {
 				return
 			}
 		case update := <-changes:

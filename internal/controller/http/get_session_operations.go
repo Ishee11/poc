@@ -53,3 +53,42 @@ func (h *SessionHandler) GetSessionOperations(w http.ResponseWriter, r *http.Req
 
 	writeJSON(w, http.StatusOK, res)
 }
+
+// GetSessionHistory is the full, explicitly paginated read-only operation
+// history. /sessions/operations retains its original array contract.
+func (h *SessionHandler) GetSessionHistory(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	sessionID := entity.SessionID(query.Get("session_id"))
+	if sessionID == "" {
+		writeErr(w, r, http.StatusBadRequest, "session_id_required", nil)
+		return
+	}
+	if !h.access.requireView(w, r, sessionID) {
+		return
+	}
+	limit, offset := 50, 0
+	var err error
+	if raw := query.Get("limit"); raw != "" {
+		limit, err = strconv.Atoi(raw)
+		if err != nil {
+			writeError(w, r, entity.ErrInvalidHistoryPagination)
+			return
+		}
+	}
+	if raw := query.Get("offset"); raw != "" {
+		offset, err = strconv.Atoi(raw)
+		if err != nil {
+			writeError(w, r, entity.ErrInvalidHistoryPagination)
+			return
+		}
+	}
+	out, err := h.getSessionOpsUC.ExecuteHistory(r.Context(), usecase.GetSessionOperationsQuery{
+		SessionID: sessionID, Limit: limit, Offset: offset,
+	}, query.Get("revision"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, out)
+}

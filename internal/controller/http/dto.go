@@ -91,9 +91,9 @@ type RenamePlayerRequest struct {
 }
 
 type UpdateSessionConfigRequest struct {
-	ChipRate int64  `json:"chip_rate"`
-	BigBlind int64  `json:"big_blind"`
-	Currency string `json:"currency"`
+	ChipRate int64   `json:"chip_rate"`
+	BigBlind int64   `json:"big_blind"`
+	Currency *string `json:"currency,omitempty"`
 }
 
 type CreatePlayerResponse struct {
