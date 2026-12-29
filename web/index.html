@@ -1389,10 +1389,18 @@
                         <button type="button" id="session-undo-last-btn" class="secondary session-undo-last-btn" hidden data-i18n="session.undoLast">Undo last</button>
                     </div>
 
-                    <div class="panel session-players-panel">
+                    <details class="panel session-players-panel" id="finished-roster-details" open>
+                        <summary id="finished-roster-summary" data-i18n="settlement.rosterDetails" hidden>Player details</summary>
                         <div id="players-wrap"></div>
-                    </div>
+                    </details>
                     <button id="session-conflict-retry" type="button" class="secondary" data-sync-action="retry" data-i18n="sync.retry" hidden>Retry synchronization</button>
+                    <div id="session-finished-preview" aria-label="Game calculation" data-i18n-aria-label="settlement.title" hidden></div>
+                    <details class="panel panel-disclosure" id="session-historical-transfers" hidden>
+                        <summary class="panel-title-row"><strong data-i18n="settlement.detailsLink">Calculation details and archive</strong></summary>
+                        <p class="hint" data-i18n="settlement.gameOnlyHint"></p>
+                        <h3 data-i18n="settlement.archiveTitle"></h3>
+                        <div id="session-historical-transfers-content" role="status"></div>
+                    </details>
 
                     <button
                         type="button"
@@ -1405,10 +1413,10 @@
                             aria-hidden="true"
                         />
                         <span>
-                            <strong data-i18n="results.open"
+                            <strong id="session-results-title" data-i18n="results.open"
                                 >Open Results</strong
                             >
-                            <small data-i18n="results.openHint"
+                            <small id="session-results-hint" data-i18n="results.openHint"
                                 >Go to final settlement</small
                             >
                         </span>
@@ -1473,7 +1481,7 @@ class="results-close-bill-btn"
 						Только просмотр. Войдите как участник, чтобы вносить изменения.
 					</div>
                     <div class="panel" id="session-settlement-panel">
-                        <h3 data-i18n="settlement.title">Итоговые переводы</h3>
+                        <h3 id="results-section-title" data-i18n="settlement.title">Итоговые переводы</h3>
                         <p class="hint" data-i18n="settlement.gameOnlyHint"></p>
                         <div id="settlement-wrap"></div>
                         <details id="historical-transfers">
@@ -1665,7 +1673,7 @@ class="results-close-bill-btn"
                     <div class="panel">
                         <div class="toolbar">
                             <div>
-                                <h2 data-i18n="playersStats.title">
+                                <h2 data-i18n="stats.allPlayers">
                                     Player Statistics
                                 </h2>
                                 <div

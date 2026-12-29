@@ -3968,6 +3968,133 @@ body[data-screen="blinds"][data-blinds-mode="presentation"] #incompatible-server
 }
 #blinds-back-icon.is-back-chevron { transform: rotate(180deg); }
 
+/* Results and player statistics: a compact, responsive comparison layout. */
+#screen-session[data-final-view="true"] { gap: 10px; }
+#screen-session[data-final-view="true"] .session-summary-panel {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 10px;
+    padding: 10px 12px;
+    border: 1px solid rgba(88, 208, 167, .30);
+    border-radius: var(--radius);
+    background: var(--panel);
+}
+#screen-session[data-final-view="true"] .session-toolbar { grid-column: 1 / -1; margin: 0; gap: 4px; }
+#screen-session[data-final-view="true"] #session-money-panel { grid-column: 1 / -1; order: -1; margin: 0; display: block; }
+#screen-session[data-final-view="true"] #session-money-panel .money-stat {
+    display: grid; gap: 2px; padding: 0 0 8px; border: 0; border-bottom: 1px solid var(--line); background: transparent;
+}
+#screen-session[data-final-view="true"] #stat-total-money {
+    font-weight: 800; font-size: clamp(1.45rem, 3vw, 2rem); color: var(--text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+#screen-session[data-final-view="true"] .session-totals-stats,
+#screen-session[data-final-view="true"] .session-config-stats { grid-column: 1 / -1; gap: 4px; margin: 0; }
+#screen-session[data-final-view="true"] .session-config-stats .stat,
+#screen-session[data-final-view="true"] .session-totals-stats .stat { min-width: 0; padding: 3px 4px; background: transparent; font-size: .82rem; gap: 4px; }
+#screen-session[data-final-view="true"] #stat-total-chips-card {
+    grid-column: 1 / -1; margin: 0; padding: 3px 4px; background: transparent; border: 0; box-shadow: none;
+}
+#screen-session[data-final-view="true"] #stat-total-chips { font-size: .95rem; color: var(--text); }
+#screen-session[data-final-view="true"] #session-read-only-hint { grid-column: 1 / -1; margin: 0; }
+#screen-session[data-final-view="true"] #finished-roster-details { order: 2; }
+#screen-session[data-final-view="true"] #session-open-results-btn { order: 3; min-height: 44px; padding: 5px 10px; }
+#screen-session[data-final-view="true"] #operations-panel { order: 4; }
+#screen-session[data-final-view="true"] #session-delete-admin-panel { order: 5; }
+#finished-roster-summary { min-height: 44px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; font-weight: 600; }
+#finished-roster-summary::after { content: "›"; color: var(--muted); font-size: 1.3rem; transform: none; }
+#finished-roster-details[open] > #finished-roster-summary::after { transform: rotate(90deg); }
+.settlement-compact { align-items: start; gap: 10px 18px; }
+.settlement-compact > div { min-width: 0; }
+.settlement-compact h4 { margin: 0 0 6px; font-size: .95rem; }
+.settlement-compact h4 small { font-weight: 400; color: var(--muted); margin-inline-start: 4px; }
+.settlement-row-list { border: 1px solid var(--line); border-radius: 9px; background: var(--panel); padding: 0 8px; min-width: 0; }
+.settlement-compact .settlement-balance-row, .settlement-compact .settlement-transfer-row {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); align-items: center;
+    gap: 8px; padding: 6px 0; margin: 0; min-height: 30px; border: 0; border-bottom: 1px solid var(--line);
+    border-radius: 0; background: transparent; font-size: .9rem; line-height: 1.3;
+}
+.settlement-compact .settlement-balance-row:last-child, .settlement-compact .settlement-transfer-row:last-child { border-bottom: 0; }
+.settlement-compact .settlement-balance-row > span, .settlement-compact .settlement-transfer-row > span { min-width: 0; overflow-wrap: anywhere; }
+.settlement-compact .settlement-balance-row > strong, .settlement-compact .settlement-transfer-row > strong {
+    text-align: right; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+}
+.settlement-compact .settlement-transfer-row > strong { color: #f0c978; }
+.settlement-transfer-note { margin: 0 0 6px; font-size: .78rem; line-height: 1.35; color: var(--muted); }
+.settlement-preliminary { border: 1px solid var(--line-gold); border-radius: 8px; padding: 8px; color: #f0c978; }
+#screen-results .settlement-compact .settlement-transfer-note { margin-top: 6px; }
+#screen-results .settlement-compact .empty-inline, #session-finished-preview .empty-inline { margin: 0; padding: 8px; }
+#screen-session .settlement-compact .profit-neutral, #screen-results .profit-neutral, #screen-player .profit-neutral, #screen-players-stats .profit-neutral { color: var(--muted); font-weight: 700; }
+#screen-players-stats { gap: 8px; }
+#screen-players-stats > .panel:has(#players-stats-summary) { background: transparent; border: 0; box-shadow: none; padding: 0 0 4px; }
+#screen-players-stats > .panel:has(#players-stats-summary) .toolbar { margin: 0; }
+#screen-players-stats > .panel:has(#players-stats-summary) h2 { font-size: 1.12rem; text-transform: none; color: var(--text); margin: 0 0 4px; }
+#screen-players-stats > .panel:has(#players-stats-wrap) { padding: 0 10px; }
+.players-stats-table, .player-history-table { overflow: visible; }
+.players-stats-table table, .player-history-table table { table-layout: fixed; width: 100%; min-width: 0; }
+.players-stats-table th, .players-stats-table td, .player-history-table th, .player-history-table td { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.players-stats-table th:first-child { width: 43%; }
+.players-stats-table th:nth-child(2) { width: 12%; }
+.players-stats-table th:nth-child(3) { width: 25%; }
+.players-stats-table th:nth-child(4) { width: 20%; }
+.players-stats-table td, .players-stats-table th { padding: 7px 5px; }
+.players-stats-table th { letter-spacing: 0; text-transform: none; font-weight: 500; }
+.players-stats-table .stats-overview-row { cursor: pointer; height: 50px; }
+.players-stats-table .player-name-line { font-weight: 700; gap: 4px; flex-wrap: wrap; align-items: center; }
+.players-stats-table .player-name-line > span { min-width: 0; overflow-wrap: anywhere; }
+.players-stats-table .stats-sessions-cell, .players-stats-table th:nth-child(2),
+.players-stats-table .stats-money-cell, .players-stats-table th:nth-child(3) { text-align: right; }
+.players-stats-table .stats-money-cell > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 5px; }
+.players-stats-table .stats-row-chevron { color: var(--muted); font-size: 1.25rem; }
+.players-stats-table [aria-expanded="true"] .stats-row-chevron { transform: rotate(90deg); }
+.players-stats-table .stats-detail-row td { padding: 8px; background: var(--surface-soft); }
+.stats-detail-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px 14px; margin: 0 0 8px; }
+.stats-detail-grid dt { color: var(--muted); font-size: .75rem; margin-bottom: 2px; }
+.stats-detail-grid dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.stats-detail-row button { min-height: 44px; }
+#screen-players-stats .stats-row-hint { font-size: .76rem; margin: 9px 0; }
+#screen-player .player-stats { grid-template-columns: repeat(4, minmax(0,1fr)); gap: 8px; }
+#screen-player .player-stats .stat { display: grid; gap: 5px; align-content: start; min-width: 0; overflow-wrap: anywhere; }
+#screen-player .player-stats .stat > :not(.stat-label):not(.stat-context) { font-variant-numeric: tabular-nums; font-weight: 700; }
+#screen-player .player-stats .stat-label { letter-spacing: 0; line-height: 1.25; }
+#screen-player .player-name-line, #screen-player #player-screen-user { min-width: 0; overflow-wrap: anywhere; }
+#screen-player .player-session-count-stat .stat-context { grid-column: auto; }
+#screen-player .period-toolbar { gap: 8px; grid-template-columns: minmax(0,1fr) auto auto; }
+.player-history-table th, .player-history-table td { padding: 8px 6px; }
+.player-history-table th:nth-child(1) { width: 36%; }
+.player-history-table th:nth-child(2) { width: 18%; }
+.player-history-table th:nth-child(3) { width: 27%; }
+.player-history-table th:nth-child(4) { width: 19%; }
+.player-history-table th:nth-child(3), .player-history-table th:nth-child(4), .player-history-table td:nth-child(3), .player-history-table td:nth-child(4) { text-align: right; }
+.history-secondary { display: block; margin-top: 3px; color: var(--muted); font-size: .76rem; }
+@media (max-width: 720px) {
+    .settlement-compact { grid-template-columns: minmax(0,1fr); }
+    #screen-player .player-stats { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    #screen-player .period-toolbar { grid-template-columns: minmax(0,1fr) auto; }
+    #screen-player #player-period-clear { grid-column: 1 / -1; }
+    .players-stats-table .stats-activity-cell { display: none; }
+    .players-stats-table th:first-child { width: 52%; }
+    .players-stats-table th:nth-child(2) { width: 15%; }
+    .players-stats-table th:nth-child(3) { width: 33%; }
+    .players-stats-table th, .players-stats-table td { padding: 6px 3px; font-size: .85rem; }
+    .players-stats-table th { font-size: .75rem; }
+    .players-stats-table .stats-overview-row { height: 50px; }
+    .stats-detail-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    #screen-player .mobile-player-session-card .card-header > * { min-width: 0; overflow-wrap: anywhere; }
+}
+#screen-session[data-final-view="true"] #session-historical-transfers { order: 3; padding-block: 0; }
+#session-historical-transfers > summary { min-height: 44px; margin: 0; align-items: center; cursor: pointer; }
+/* The confirmed total and timestamp share the first line. Warned or
+   preliminary results keep their independent status and read-only messages. */
+#screen-session[data-final-view="true"] #session-money-panel { grid-column: 1; align-self: center; }
+#screen-session[data-final-view="true"] .session-toolbar { grid-column: 2; align-self: center; }
+#screen-session[data-final-view="true"] .session-toolbar .session-meta-row { gap: 2px 6px; }
+#screen-session[data-final-view="true"] #session-money-panel .money-stat { border: 0; padding: 0; }
+#screen-session[data-final-view="true"] .sync-status-indicator { grid-column: 1 / -1; margin: 0; }
+#screen-session[data-final-state="final"] .session-status-row:has(#admin-reopen-session-btn[hidden]) { display: none; }
+#screen-session[data-final-state="final"] .sync-status-indicator[data-sync-status="online_fresh"]:has(#session-sync-status-action[hidden]) { display: none; }
+#screen-session[data-final-view="true"] .session-summary-panel { gap: 3px 8px; padding: 8px 10px; }
+.players-stats-table .stats-row-chevron { display: grid; place-items: center; inline-size: 17px; block-size: 17px; line-height: 1; }
+
 /* Table-specific unconfirmed state. The local projection and the last
    server rejection are separate facts; never style them as one balance. */
 #screen-session .session-toolbar #workspace-game-time-note {

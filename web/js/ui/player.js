@@ -23,6 +23,8 @@ import {
   escapeHtml,
   formatDate,
   formatNumber,
+  formatMoney,
+  currencySymbol,
   openModal,
   pushRoute,
   replaceRoute,
@@ -159,7 +161,7 @@ export function renderPlayersOverview() {
               <span>${escapeHtml(t("common.sessions"))}: ${formatNumber(player.sessions_count)}</span>
             </div>
           </div>
-          <strong class="overview-player-profit ${profitMoney >= 0 ? "profit-positive" : "profit-negative"}">${formatMoney(profitMoney, "RUB")}</strong>
+          <strong class="overview-player-profit ${profitTone(profitMoney)}">${formatMoney(profitMoney, "RUB")}</strong>
         </div>
       `;
     })
@@ -180,6 +182,8 @@ const unauthorizedRead=result=>[401,403,404].includes(result?.status);
 let statsRequest=0,detailRequest=0;
 export async function openPlayersStats({replace=false,cacheOnly=false}={}){
   setScreen("players-stats");
+  const brandTitle=document.querySelector(".app-brand h1");
+  if(brandTitle) brandTitle.textContent=t("playersStats.title");
   if(replace)replaceRoute(routeToPlayersStats());else pushRoute(routeToPlayersStats());
   await loadPlayersStatsPage({cacheOnly});
 }
@@ -221,91 +225,79 @@ export function renderPlayersStatsPage() {
     return;
   }
 
+  // Keep the high-value figures in one compact list rather than duplicating
+  // eight-column desktop tables and lengthy mobile cards. Details retain all
+  // server-provided metrics, including those not returned by the profile API.
+  const previouslyExpanded = new Set([...wrap.querySelectorAll("[data-stats-toggle][aria-expanded=true]")].map(row=>row.dataset.statsToggle));
   wrap.className = "";
   wrap.innerHTML = `
-    <div class="table-wrap players-stats-table desktop-only">
+    <div class="table-wrap players-stats-table">
       <table>
         <thead>
           <tr>
-            <th>${escapeHtml(t("table.player"))}</th>
-            <th>${escapeHtml(t("common.sessions"))}</th>
-            <th>${escapeHtml(t("playersStats.avgBuyInChips"))}</th>
-            <th>${escapeHtml(t("playersStats.avgBuyInMoney"))}</th>
-            <th>${escapeHtml(t("table.profitChips"))}</th>
-            <th>${escapeHtml(t("table.profit"))}</th>
-            <th>${escapeHtml(t("playersStats.positiveStreak"))}</th>
-            <th>${escapeHtml(t("table.lastActivity"))}</th>
+            <th scope="col">${escapeHtml(t("table.player"))}</th>
+            <th scope="col">${escapeHtml(t("common.sessions"))}</th>
+            <th scope="col">${escapeHtml(t("stats.resultMoney"))}</th>
+            <th scope="col" class="stats-activity-cell">${escapeHtml(t("stats.activity"))}</th>
           </tr>
         </thead>
         <tbody>
-          ${rows.map(renderPlayersStatsRow).join("")}
+          ${rows.map((player,index)=>renderPlayersStatsRow(player,index,previouslyExpanded.has(player.player_id))).join("")}
         </tbody>
       </table>
     </div>
-    <div class="mobile-only mobile-session-cards">
-      ${rows.map(renderPlayersStatsCard).join("")}
-    </div>
+    <p class="hint stats-row-hint">${escapeHtml(t("stats.rowHint"))}</p>
   `;
 
-  bindOpenPlayerButtons(wrap);
+  wrap.querySelectorAll("[data-stats-toggle]").forEach(row=>{
+    const toggle=()=>{
+      const expanded=row.getAttribute("aria-expanded")==="true";
+      row.setAttribute("aria-expanded",String(!expanded));
+      const details=document.getElementById(row.getAttribute("aria-controls"));
+      if(details) details.hidden=expanded;
+    };
+    row.addEventListener("click",toggle);
+    row.addEventListener("keydown",event=>{
+      if (event.key!=="Enter" && event.key!==" ") return;
+      event.preventDefault();toggle();
+    });
+  });
+  wrap.querySelectorAll("[data-stat-open-player]").forEach(button=>button.addEventListener("click",()=>loadPlayerDetail(button.dataset.statOpenPlayer)));
 }
 
-function renderPlayersStatsRow(player) {
+function profitTone(value) { return value > 0 ? "profit-positive" : value < 0 ? "profit-negative" : "profit-neutral"; }
+function signedMoney(value,currency) {
+  // Allow a rare oversized amount to wrap between digit groups, never
+  // between the last digit and its currency marker.
+  return `${value > 0 ? "+" : ""}${formatNumber(value).replace(/[\u00a0\u202f]/g," ")}\u00a0${currencySymbol(currency)}`;
+}
+
+function renderPlayersStatsRow(player,index,expanded=false) {
   const id = player.player_id;
   const profitMoney = Number(player.profit_money) || 0;
+  // ListPlayers exposes a single legacy RUB aggregate, not distinct currency
+  // balances. Display the exact supplied aggregate as before; no conversion.
+  const metrics = [
+    [t("playersStats.avgBuyInChips"), formatNumber(roundMetric(avgBuyInChips(player)))],
+    [t("playersStats.avgBuyInMoney"), formatMoney(roundMetric(avgBuyInMoney(player)), "RUB")],
+    [t("table.profitChips"), formatNumber(player.profit_chips)],
+    [t("playersStats.positiveStreak"), formatNumber(player.positive_streak)],
+    [t("table.lastActivity"), formatDate(player.last_activity_at)],
+  ];
   return `
-    <tr class="clickable-row table-clickable-row" data-open-player="${escapeHtml(id)}" tabindex="0" role="button">
-      <td>
-        <div class="player-name-line">
-          <span>${escapeHtml(player.player_name || id)}</span>
-          ${renderPlayerRankBadge(player.rank)}
-        </div>
-      </td>
-      <td>${formatNumber(player.sessions_count)}</td>
-      <td>${formatNumber(roundMetric(avgBuyInChips(player)))}</td>
-      <td>${formatMoney(roundMetric(avgBuyInMoney(player)), "RUB")}</td>
-      <td>${formatNumber(player.profit_chips)}</td>
-      <td class="${profitMoney >= 0 ? "profit-positive" : "profit-negative"}">${formatMoney(profitMoney, "RUB")}</td>
-      <td>${formatNumber(player.positive_streak)}</td>
-      <td>${escapeHtml(formatDate(player.last_activity_at))}</td>
+    <tr class="clickable-row table-clickable-row stats-overview-row" data-stats-toggle="${escapeHtml(id)}" tabindex="0" role="button" aria-expanded="${expanded}" aria-controls="stats-details-${index}">
+      <td><div class="player-name-line"><span>${escapeHtml(player.player_name || id)}</span>${renderPlayerRankBadge(player.rank)}</div></td>
+      <td class="stats-sessions-cell">${formatNumber(player.sessions_count)}</td>
+      <td class="stats-money-cell"><div><strong class="${profitTone(profitMoney)}">${escapeHtml(signedMoney(profitMoney,"RUB"))}</strong><span class="stats-row-chevron" aria-hidden="true">›</span></div></td>
+      <td class="stats-activity-cell">${escapeHtml(formatDate(player.last_activity_at))}</td>
     </tr>
-  `;
-}
-
-function renderPlayersStatsCard(player) {
-  const id = player.player_id;
-  const profitMoney = Number(player.profit_money) || 0;
-  return `
-    <div class="card-item clickable-row" data-open-player="${escapeHtml(id)}" tabindex="0" role="button">
-      <div class="card-header">
-        <div>
-          <div class="card-title player-name-line">
-            <span>${escapeHtml(player.player_name || id)}</span>
-            ${renderPlayerRankBadge(player.rank)}
-          </div>
-          <div class="row-meta">${escapeHtml(formatDate(player.last_activity_at))}</div>
-        </div>
-        <strong class="${profitMoney >= 0 ? "profit-positive" : "profit-negative"}">${formatMoney(profitMoney, "RUB")}</strong>
-      </div>
-      <div class="card-meta">
-        <div class="card-meta-item">
-          <span>${escapeHtml(t("common.sessions"))}</span>
-          <strong>${formatNumber(player.sessions_count)}</strong>
-        </div>
-        <div class="card-meta-item">
-          <span>${escapeHtml(t("playersStats.avgBuyInChips"))}</span>
-          <strong>${formatNumber(roundMetric(avgBuyInChips(player)))}</strong>
-        </div>
-        <div class="card-meta-item">
-          <span>${escapeHtml(t("playersStats.avgBuyInMoney"))}</span>
-          <strong>${formatMoney(roundMetric(avgBuyInMoney(player)), "RUB")}</strong>
-        </div>
-        <div class="card-meta-item">
-          <span>${escapeHtml(t("playersStats.positiveStreak"))}</span>
-          <strong>${formatNumber(player.positive_streak)}</strong>
-        </div>
-      </div>
-    </div>
+    <tr class="stats-detail-row" id="stats-details-${index}" ${expanded ? "" : "hidden"}>
+      <td colspan="3">
+        <dl class="stats-detail-grid">${metrics.map(([label,value])=>`<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>
+        <button type="button" class="secondary" data-stat-open-player="${escapeHtml(id)}">${escapeHtml(t("stats.playerDetails"))} ›</button>
+      </td>
+      <td class="stats-activity-cell" aria-hidden="true"></td>
+    </tr>
   `;
 }
 
@@ -494,7 +486,7 @@ function updateSessionPlayerRow(view, player, actionMode, settlement, pendingCou
   updateText(view.paid, `${t("common.cashOut")}: ${formatNumber(player.cash_out)}`);
   view.profit.hidden = !Number.isSafeInteger(profit);
   updateText(view.profit, Number.isSafeInteger(profit)?`${t("common.profit")}: ${formatMinorMoney(profit, state.session?.currency)}`:"");
-  view.profit.className = profit >= 0 ? "profit-positive" : "profit-negative";
+  view.profit.className = profitTone(profit);
   view.pending.hidden=!pendingCount;
   updateText(view.pending,pendingCount?t("sync.playerPending",{count:pendingCount}):"");
   updateText(view.status, t(player.in_game ? "common.inGame" : "common.settled"));
@@ -650,13 +642,10 @@ export function renderPlayerDetail() {
     .map(
       (session) => `
         <tr class="clickable-row table-clickable-row" data-open-session="${escapeHtml(session.session_id)}" tabindex="0" role="button">
-          <td>${escapeHtml(formatDate(playedStartAt(session)))}</td>
+          <td>${escapeHtml(formatDate(playedStartAt(session)))}<small class="history-secondary">${escapeHtml(t("stats.activity"))}: ${escapeHtml(formatDate(session.last_activity_at))}</small></td>
           <td>${escapeHtml(statusLabel(session.status))}</td>
-          <td>${formatNumber(session.buy_in_chips)}</td>
-          <td>${formatNumber(session.cash_out_chips)}</td>
-          <td>${formatNumber(session.profit_chips)}</td>
-          <td>${formatNumber(session.profit_money)}</td>
-          <td>${formatDate(session.last_activity_at)}</td>
+          <td><span>${formatNumber(session.buy_in_chips)} / ${formatNumber(session.cash_out_chips)}</span><small class="history-secondary">${escapeHtml(t("table.profitChips"))}: ${formatNumber(session.profit_chips)}</small></td>
+          <td><strong class="${profitTone(Number(session.profit_money))}">${escapeHtml(signedMoney(Number(session.profit_money),session.currency))}</strong></td>
         </tr>
       `,
     )
@@ -671,7 +660,7 @@ export function renderPlayerDetail() {
           <div class="period-summary">${escapeHtml(periodSummary())}</div>
         </div>
         <button type="button" id="player-period-select">${escapeHtml(t("player.selectPeriod"))}</button>
-        <button type="button" class="secondary" id="player-period-clear">${escapeHtml(t("player.allTime"))}</button>
+        <button type="button" class="secondary" id="player-period-clear" ${state.selectedPlayerFilters?.from||state.selectedPlayerFilters?.to ? "" : "hidden"}>${escapeHtml(t("player.allTime"))}</button>
       </div>
       <div class="stats player-stats">
         <div class="stat player-session-count-stat">
@@ -701,17 +690,14 @@ export function renderPlayerDetail() {
         <summary>${escapeHtml(renderPlayerSessionsListTitle(visibility, sessions.length))}</summary>
         <div class="disclosure-body">
           ${renderPlayerSessionCards(sessions)}
-          <div class="table-wrap desktop-only">
+          <div class="table-wrap player-history-table desktop-only">
             <table>
               <thead>
                 <tr>
                   <th>${escapeHtml(t("table.session"))}</th>
                   <th>${escapeHtml(t("table.status"))}</th>
-                  <th>${escapeHtml(t("table.buyIn"))}</th>
-                  <th>${escapeHtml(t("table.cashOut"))}</th>
-                  <th>${escapeHtml(t("table.profitChips"))}</th>
-                  <th>${escapeHtml(t("table.profit"))}</th>
-                  <th>${escapeHtml(t("table.lastActivity"))}</th>
+                  <th>${escapeHtml(t("table.buyIn"))} / ${escapeHtml(t("table.cashOut"))}</th>
+                  <th>${escapeHtml(t("stats.resultMoney"))}</th>
                 </tr>
               </thead>
               <tbody>${rows}</tbody>
@@ -786,7 +772,7 @@ function renderPlayerSessionCards(sessions) {
                   <div class="card-title">${escapeHtml(formatDate(playedStartAt(session)))}</div>
                   <div class="row-meta">${escapeHtml(statusLabel(session.status))}</div>
                 </div>
-                <strong class="${Number(session.profit_money) >= 0 ? "profit-positive" : "profit-negative"}">${formatMoney(session.profit_money, session.currency)}</strong>
+                <strong class="${profitTone(Number(session.profit_money))}">${escapeHtml(signedMoney(Number(session.profit_money), session.currency))}</strong>
               </div>
               <div class="card-meta">
                 <div class="card-meta-item">
@@ -1044,15 +1030,15 @@ function renderCurrencyStatCards(stat) {
     </div>
     <div class="stat">
       ${statLabel("player.pnl", "player.hint.pnl")}
-      <div class="${profit >= 0 ? "profit-positive" : "profit-negative"}">${formatMoney(profit, currency)}</div>
+      <div class="${profitTone(profit)}">${formatMoney(profit, currency)}</div>
     </div>
     <div class="stat">
       ${statLabel("player.avgProfitPerSession", "player.hint.avgProfitPerSession")}
-      <div class="${avgProfit >= 0 ? "profit-positive" : "profit-negative"}">${formatMoney(roundMetric(avgProfit), currency)}</div>
+      <div class="${profitTone(avgProfit)}">${formatMoney(roundMetric(avgProfit), currency)}</div>
     </div>
     <div class="stat">
       ${statLabel("player.roi", "player.hint.roi")}
-      <div class="${roi >= 0 ? "profit-positive" : "profit-negative"}">${formatPercent(roi)}</div>
+      <div class="${profitTone(roi)}">${formatPercent(roi)}</div>
     </div>
   `;
 }
@@ -1078,14 +1064,6 @@ function statLabel(labelKey, hintKey) {
 function formatPercent(value) {
   const number = Number(value);
   return Number.isFinite(number) ? `${formatNumber(roundMetric(number))}%` : "-";
-}
-
-function formatMoney(value, currency) {
-  return `${formatNumber(value)} ${currencySymbol(currency)}`;
-}
-
-function currencySymbol(currency) {
-  return "₽";
 }
 
 function roundMetric(value) {

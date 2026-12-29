@@ -310,6 +310,9 @@ function resetVisibleSessionState(sessionId) {
   if (archive) archive.open = false;
   const archiveText = document.getElementById("historical-transfers-content");
   if (archiveText) archiveText.replaceChildren();
+  const inlineArchive = document.getElementById("session-historical-transfers");
+  if (inlineArchive) { inlineArchive.open=false; inlineArchive.hidden=true; }
+  document.getElementById("session-historical-transfers-content")?.replaceChildren();
   state.session = null;
   state.operations = [];
   state.expenses = [];
@@ -522,7 +525,7 @@ export async function openSessionResults(sessionId, { replace = false, cacheOnly
   if (!await openSession(sessionId, { replace: true, cacheOnly })) return;
   setScreen("results");
   const brandTitle = document.querySelector(".app-brand h1");
-  if (brandTitle) brandTitle.textContent = t("results.title");
+  if (brandTitle) brandTitle.textContent = t(state.session?.status === "active" ? "results.activeTitle" : "results.title");
   renderResultsSummary();
   if (replace) {
     replaceRoute(routeToSessionResults(sessionId));
@@ -590,7 +593,7 @@ function renderSessionHeaderTitle() {
   const title = document.querySelector(".app-brand h1");
   const session = state.session;
   if (!title || !session) return;
-  title.textContent = document.body.dataset.screen==="results"?t("results.title"):
+  title.textContent = document.body.dataset.screen==="results"?t(session.status === "active" ? "results.activeTitle" : "results.title"):
     isDomainConflict(currentQueueStatus()) || session.localFinishPending || session.localStartPending ? t("sync.conflictHeader"):
       session.status === "finished" ? t("session.headerFinished") : t("session.headerActive");
 }
@@ -695,7 +698,7 @@ export function renderSession() {
 	}
   if (moneyPanel) moneyPanel.hidden = session.status !== "finished";
   if (adminDeletePanel) adminDeletePanel.hidden = !state.adminMode;
-  if (resultsButton) resultsButton.hidden = !state.session;
+  if (resultsButton) resultsButton.hidden = !state.session || !isActive;
 
   bindAdminSessionConfigEditor(chipRateCard);
   bindAdminSessionConfigEditor(bigBlindCard);
@@ -1183,18 +1186,56 @@ export function renderExpenses() {
   });
 }
 
+// Repurpose the very same derived ledger values on the session and result pages.
+// A separate display must never turn unsettled or blocked commands into final amounts.
+function settlementPresentation(derived) {
+  const msg={active:"settlement.active",unbalanced:"settlement.unbalanced",checking:"settlement.checking",provisional:"settlement.provisional"}[derived.status];
+  if (!["final", "provisional"].includes(derived.status)) {
+    return `<p class="hint" role="status">${escapeHtml(t(msg))}</p>`;
+  }
+  const amountText = amount => `${amount > 0 ? "+" : ""}${formatMinorMoney(amount, state.session.currency)}`;
+  const rows = [...derived.balances.entries()].sort((a,b)=>b[1]-a[1]);
+  const balances = rows.map(([pid, amount])=>
+    `<div class="settlement-balance-row"><span>${escapeHtml(findPlayerName(pid))}</span><strong class="${amount > 0 ? "profit-positive" : amount < 0 ? "profit-negative" : "profit-neutral"}">${escapeHtml(amountText(amount))}</strong></div>`).join("");
+  const transfers=derived.transfers.map(x=> `<div class="settlement-transfer-row"><span>${escapeHtml(findPlayerName(x.from))} → ${escapeHtml(findPlayerName(x.to))}</span><strong>${escapeHtml(formatMinorMoney(x.minorAmount,state.session.currency))}</strong></div>`).join("");
+  return `${msg ? `<p class="hint settlement-preliminary" role="status">${escapeHtml(t(msg))}</p>` : ""}
+    <div class="settlement-grid settlement-compact"><div><h4>${escapeHtml(t("settlement.balances"))} <small>${rows.length}</small></h4>
+      <div class="settlement-row-list">${balances||`<p class="empty-inline">${escapeHtml(t("common.noData"))}</p>`}</div></div>
+      <div><h4>${escapeHtml(t("settlement.transfers"))} <small>${derived.transfers.length}</small></h4>
+        <p class="hint settlement-transfer-note">${escapeHtml(t("settlement.noPayment"))}</p>
+        <div class="settlement-row-list">${transfers||`<p class="empty-inline">${escapeHtml(t("settlement.noTransfers"))}</p>`}</div></div></div>
+      ${derived.rounded ? `<p class="hint">${escapeHtml(t("settlement.rounding"))}</p>` : ""}`;
+}
+
 export function renderSettlement() {
   const wrap=document.getElementById("settlement-wrap"); if(!wrap)return;
   const derived=gameSettlement({session:state.session,players:state.players,queue:tableFrozen()?{frozen:true,blockedCount:1}:currentQueueStatus(),
     fresh:state.sessionDataSource==="server" && state.sessionRefreshStatus==="fresh" && state.localRuntimeStatus!=="frozen"});
-  const msg={active:"settlement.active",unbalanced:"settlement.unbalanced",checking:"settlement.checking",provisional:"settlement.provisional"}[derived.status];
-  if(!["final","provisional"].includes(derived.status)) {
-    wrap.innerHTML=`<p class="hint" role="status">${escapeHtml(t(msg))}</p>`;return;
+  const markup=settlementPresentation(derived);
+  wrap.innerHTML=markup;
+  const preview=document.getElementById("session-finished-preview");
+  const screen=document.getElementById("screen-session");
+  const compact=["final", "provisional"].includes(derived.status);
+  if (preview) { preview.hidden=!compact; preview.innerHTML=compact ? markup : ""; }
+  if (screen) { screen.dataset.finalView=String(compact); screen.dataset.finalState=derived.status; }
+  const archive=document.getElementById("session-historical-transfers");
+  if(archive) archive.hidden=!compact;
+  const roster=document.getElementById("finished-roster-details"), summary=document.getElementById("finished-roster-summary");
+  if (roster && summary) {
+    const mode=compact ? `finished:${state.activeSessionId}` : "full";
+    if (roster.dataset.mode!==mode) { roster.dataset.mode=mode; roster.open=!compact; }
+    summary.hidden=!compact;
   }
-  const balanceRows=[...derived.balances.entries()].sort((a,b)=>b[1]-a[1]).map(([pid,amount])=>
-    `<div class="settlement-balance-row"><span>${escapeHtml(findPlayerName(pid))}</span><strong class="${amount>=0?'profit-positive':'profit-negative'}">${escapeHtml(formatMinorMoney(amount,state.session.currency))}</strong></div>`).join("");
-  const transfers=derived.transfers.map(x=> `<div class="operation-row settlement-transfer-row"><div class="row-main"><div class="row-title">${escapeHtml(findPlayerName(x.from))} → ${escapeHtml(findPlayerName(x.to))}</div><div class="inline-stats">${escapeHtml(formatMinorMoney(x.minorAmount,state.session.currency))}</div></div></div>`).join("");
-  wrap.innerHTML=`${msg?`<p class="hint" role="status">${escapeHtml(t(msg))}</p>`:""}<div class="settlement-grid"><div><h4>${escapeHtml(t("settlement.balances"))}</h4>${balanceRows||escapeHtml(t("common.noData"))}</div><div><h4>${escapeHtml(t("settlement.transfers"))}</h4>${transfers||escapeHtml(t("settlement.noTransfers"))}</div></div>${derived.rounded?`<p class="hint">${escapeHtml(t("settlement.rounding"))}</p>`:""}`;
+  renderCalculationTitles(compact);
+}
+
+function renderCalculationTitles(compact=false) {
+  const active=state.session?.status === "active";
+  const title=document.getElementById("session-results-title"), hint=document.getElementById("session-results-hint"), section=document.getElementById("results-section-title");
+  if (title) { title.dataset.i18n=active ? "results.activeOpen" : "results.open"; title.textContent=t(title.dataset.i18n); }
+  if (hint) { hint.hidden=compact; hint.dataset.i18n=active ? "results.activeHint" : "results.openHint"; hint.textContent=t(hint.dataset.i18n); }
+  if (compact && title) { title.dataset.i18n="settlement.detailsLink"; title.textContent=t(title.dataset.i18n); }
+  if (section) { section.dataset.i18n=active ? "results.activeTitle" : "settlement.title"; section.textContent=t(section.dataset.i18n); }
 }
 
 function renderResultsSummary() {
@@ -1437,22 +1478,24 @@ function renderPlayerSelect(selectId, players) {
 }
 
 export function initSessionActions() {
-  const archive = document.getElementById("historical-transfers");
-  const archiveText = document.getElementById("historical-transfers-content");
-  archive?.addEventListener("toggle", async () => {
-    if (!archive.open || !archiveText) return;
-    const scope = accountScope(), sessionId = state.activeSessionId;
-    if (!sessionId) return;
-    archiveText.textContent = t("settlement.archiveLoading");
-    const result = await getSettlementTransfers(sessionId, sessionAccessOptions());
-    if (!archive.open || sessionId !== state.activeSessionId || scope !== accountScope()) return;
-    if (result.ok && Array.isArray(result.body)) {
-      const rows = result.body.map(normalizeSettlementTransfer).filter(Boolean);
-      archiveText.innerHTML = rows.length ? renderAutoSettlementTransfers(rows) : escapeHtml(t("settlement.archiveEmpty"));
-    } else {
-      archiveText.textContent = t("settlement.archiveUnavailable");
-    }
-  });
+  for(const archiveId of ["historical-transfers", "session-historical-transfers"]) {
+    const archive = document.getElementById(archiveId);
+    const archiveText = document.getElementById(`${archiveId}-content`);
+    archive?.addEventListener("toggle", async () => {
+      if (!archive.open || !archiveText) return;
+      const scope = accountScope(), sessionId = state.activeSessionId;
+      if (!sessionId) return;
+      archiveText.textContent = t("settlement.archiveLoading");
+      const result = await getSettlementTransfers(sessionId, sessionAccessOptions());
+      if (!archive.open || sessionId !== state.activeSessionId || scope !== accountScope()) return;
+      if (result.ok && Array.isArray(result.body)) {
+        const rows = result.body.map(normalizeSettlementTransfer).filter(Boolean);
+        archiveText.innerHTML = rows.length ? renderAutoSettlementTransfers(rows) : escapeHtml(t("settlement.archiveEmpty"));
+      } else {
+        archiveText.textContent = t("settlement.archiveUnavailable");
+      }
+    });
+  }
   document.addEventListener("click", async (event) => {
     const button = event.target.closest("button");
     if (!button) return;
