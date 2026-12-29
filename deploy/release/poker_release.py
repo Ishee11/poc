@@ -16,6 +16,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -264,6 +265,7 @@ def verify_image(ref, tree, schema, sha=None):
 
 def ensure_candidate(ref, tree, schema, sha=None):
     """Reuse only an exact, locally verified immutable ref; otherwise pull at most twice."""
+    need(re.fullmatch(re.escape(REPO)+"@"+DIGEST, ref), "invalid candidate image reference")
     try:
         return verify_image(ref, tree, schema, sha)
     except subprocess.CalledProcessError:
@@ -272,7 +274,15 @@ def ensure_candidate(ref, tree, schema, sha=None):
     # client may leave the exact image available; re-inspect rather than guessing.
     for attempt in range(2):
         try:
-            docker("pull", ref, stdout=subprocess.DEVNULL, timeout=110)
+            # This package is public. Isolate the CLI config only for this pull.
+            # Docker discovers native credential helpers when its auth map is
+            # empty; an explicitly anonymous GHCR entry disables that fallback.
+            with tempfile.TemporaryDirectory(prefix="poker-registry-") as config:
+                path = pathlib.Path(config)/"config.json"
+                with os.fdopen(os.open(path, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600), "w") as f:
+                    json.dump({"auths":{"ghcr.io":{}}}, f)
+                docker("--config", config, "--host", "unix:///var/run/docker.sock", "pull", ref,
+                       stdout=subprocess.DEVNULL, timeout=110)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             pass
         try:

@@ -3,6 +3,7 @@ import copy
 import itertools
 import json
 import pathlib
+import stat
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -63,7 +64,6 @@ class Engine:
         return copy.deepcopy(o) if o else None
     def docker(self,*args,**kwargs):
         op=args[0]; self.step(op)
-        if op=="pull": return QUIET
         if op=="update":
             self.obj(args[-1])["HostConfig"]["RestartPolicy"]["Name"]=args[1].split("=")[1]
         elif op=="stop": self.obj(args[-1])["State"]["Running"]=False
@@ -97,6 +97,18 @@ class Engine:
     def dump(self,t,d):
         self.step("backup"); self.backups+=1
         (d/"fixture.dump").write_bytes(b"synthetic")
+
+
+class DockerClient(unittest.TestCase):
+    def test_subprocess_env_does_not_inherit_credentials_or_remote_context(self):
+        expected=("--config","/fixture/isolated","--host","unix:///var/run/docker.sock","pull",REF)
+        with patch.dict(r.os.environ,{"DOCKER_AUTH_CONFIG":"fixture-secret","DOCKER_HOST":"tcp://fixture.invalid:2375",
+                                     "DOCKER_CONFIG":"/fixture/untrusted","DOCKER_TLS_VERIFY":"0"}), \
+             patch.object(r.subprocess,"run",return_value=QUIET) as run:
+            r.docker(*expected,stdout=subprocess.DEVNULL,timeout=110)
+        run.assert_called_once_with(["/usr/bin/docker",*expected],stderr=subprocess.DEVNULL,check=True,
+                                    env={"PATH":"/usr/bin:/bin","HOME":"/root","LANG":"C"},
+                                    stdout=subprocess.DEVNULL,timeout=110)
 
 
 class Orchestration(unittest.TestCase):
@@ -174,8 +186,19 @@ class Orchestration(unittest.TestCase):
         image=self.e.images.pop(REF)
         original=self.e.docker
         attempts=[]
+        configs=[]
         def docker(*args,**kwargs):
-            if args[0]=="pull":
+            if args[0]=="--config":
+                config=pathlib.Path(args[1])
+                self.assertEqual(args,("--config",str(config),"--host","unix:///var/run/docker.sock","pull",REF))
+                self.assertEqual(stat.S_IMODE(config.stat().st_mode),0o700)
+                self.assertEqual(list(config.iterdir()),[config/"config.json"])
+                self.assertEqual(stat.S_IMODE((config/"config.json").stat().st_mode),0o600)
+                self.assertEqual(json.loads((config/"config.json").read_text()),{"auths":{"ghcr.io":{}}})
+                self.assertTrue(all(not p.exists() for p in configs))
+                configs.append(config)
+                # Simulate the client writing its config even during a failed pull.
+                (config/"config.json").write_text("{}")
                 attempts.append((args,kwargs))
                 self.e.calls.append("pull")
                 if len(attempts)==1:
@@ -183,22 +206,63 @@ class Orchestration(unittest.TestCase):
                 self.e.images[REF]=image
                 return QUIET
             return original(*args,**kwargs)
-        with patch.object(r,"docker",docker),patch.object(r.time,"sleep"):
+        with patch.object(r,"docker",docker),patch.object(r.time,"sleep") as sleep:
             self.stage()
         self.assertEqual(len(attempts),2)
-        self.assertEqual(attempts[0][1]["timeout"],110)
-        self.assertEqual(attempts[1][0],("pull",REF))
+        self.assertEqual(len(set(configs)),2)
+        self.assertTrue(all(not p.exists() for p in configs))
+        for _,kwargs in attempts:
+            self.assertEqual(kwargs,{"stdout":subprocess.DEVNULL,"timeout":110})
+        sleep.assert_called_once_with(2)
         self.assertLess(self.e.calls.index("pull"),self.e.calls.index("backup"))
 
     def test_exhausted_pull_never_reaches_backup_or_stop(self):
         self.e.images.pop(REF)
+        configs=[]
         def docker(*args,**kwargs):
-            self.e.calls.append(args[0])
+            config=pathlib.Path(args[1])
+            self.assertEqual(args,("--config",str(config),"--host","unix:///var/run/docker.sock","pull",REF))
+            self.assertEqual(stat.S_IMODE(config.stat().st_mode),0o700)
+            self.assertEqual(list(config.iterdir()),[config/"config.json"])
+            self.assertEqual(stat.S_IMODE((config/"config.json").stat().st_mode),0o600)
+            self.assertEqual(json.loads((config/"config.json").read_text()),{"auths":{"ghcr.io":{}}})
+            self.assertTrue(all(not p.exists() for p in configs))
+            configs.append(config)
+            (config/"config.json").write_text("{}")
+            self.e.calls.append("pull")
             raise subprocess.CalledProcessError(1,["docker","pull"])
         with patch.object(r,"docker",docker),patch.object(r.time,"sleep"),self.assertRaisesRegex(r.Refused,"bounded pull"):
             self.stage()
         self.assertEqual(self.e.calls,["pull","pull"])
+        self.assertEqual(len(set(configs)),2)
+        self.assertTrue(all(not p.exists() for p in configs))
         self.assertEqual(self.e.backups,0)
+
+    def test_candidate_reference_never_accepts_tag_other_registry_or_option(self):
+        with patch.object(r,"verify_image") as verify, patch.object(r,"docker") as docker:
+            for ref in (r.REPO+":latest", "example.invalid/poc@"+DIG,
+                        "--tls=false", r.REPO+"@sha256:bad"):
+                with self.subTest(ref=ref),self.assertRaisesRegex(r.Refused,"invalid candidate"):
+                    r.ensure_candidate(ref,TREE,[SCHEMA],SHA)
+            verify.assert_not_called()
+            docker.assert_not_called()
+
+    def test_post_pull_verification_remains_authoritative(self):
+        image=self.e.images.pop(REF)
+        image["RepoDigests"]=[r.REPO+"@sha256:"+"f"*64]
+        configs=[]
+        def docker(*args,**kwargs):
+            configs.append(pathlib.Path(args[1]))
+            self.assertEqual(args,("--config",str(configs[-1]),"--host","unix:///var/run/docker.sock","pull",REF))
+            self.e.images[REF]=image
+        with patch.object(r,"docker",docker),patch.object(r.time,"sleep") as sleep:
+            with self.assertRaisesRegex(r.Refused,"registry digest or platform mismatch"):
+                self.stage()
+        self.assertEqual(len(configs),1)
+        self.assertFalse(configs[0].exists())
+        self.assertEqual(self.e.backups,0)
+        self.assertNotIn("stop",self.e.calls)
+        sleep.assert_not_called()
 
     def test_staged_prod_image_identity_cannot_drift(self):
         self.stage()
