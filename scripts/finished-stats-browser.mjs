@@ -139,6 +139,7 @@ try {
     finished=false;
     await visit('/session/'+id,'document.querySelectorAll("#players-wrap .player-row").length===7 && document.querySelector("#session-results-hint")?.textContent?.includes("после завершения")');
     assert.equal(await evalJS(browser,'document.querySelector("#session-finished-preview").hidden'),true);
+    assert.equal(await evalJS(browser,'(()=>{const e=document.getElementById("finished-roster-details");return !e.hidden&&e.open})()'),true);
     await visit('/session/'+id+'/results','document.body.dataset.screen==="results" && document.querySelector("#settlement-wrap")?.innerText.includes("после завершения")');
     assert.equal(await evalJS(browser,'document.querySelectorAll("#settlement-wrap .settlement-balance-row").length'),0);
     finished=true;
@@ -151,7 +152,8 @@ try {
     assert.deepEqual(balances,["+2500₽","+1500₽","+1000₽","0₽","−500₽","−1500₽","−3000₽"]);
     assert.equal(await evalJS(browser,'document.querySelector("#session-finished-preview .settlement-balance-row .profit-neutral").textContent.replace(/\\s/g,"")'),"0₽");
     assert.equal(await evalJS(browser,'document.querySelectorAll("#session-finished-preview .settlement-transfer-row,#session-finished-preview .settlement-transfer-note").length'),0);
-    assert.doesNotMatch(await evalJS(browser,'document.querySelector("#screen-session").innerText'),/Предлагаемые переводы|Подробнее о расчёте и архив|Ранее сохранённые переводы/);
+    assert.doesNotMatch(await evalJS(browser,'document.querySelector("#screen-session").innerText'),/Предлагаемые переводы|Подробнее о расчёте и архив|Ранее сохранённые переводы|Подробности по игрокам/);
+    assert.equal(await evalJS(browser,'document.getElementById("finished-roster-details").hidden && !document.getElementById("finished-roster-details").open'),true);
     assert.equal(await evalJS(browser,'document.querySelector("#session-historical-transfers").hidden'),true);
     assert.equal(archiveReads,beforeArchive);
     await noOverflow(browser,"finished "+w); await snapshot(browser,w+"-finished");

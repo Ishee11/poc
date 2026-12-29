@@ -1242,9 +1242,11 @@ export function renderSettlement() {
   if(archive) { archive.hidden=true; archive.open=false; }
   const roster=document.getElementById("finished-roster-details"), summary=document.getElementById("finished-roster-summary");
   if (roster && summary) {
-    const mode=compact ? `finished:${state.activeSessionId}` : "full";
-    if (roster.dataset.mode!==mode) { roster.dataset.mode=mode; roster.open=!compact; }
-    summary.hidden=!compact;
+    // A settled table already displays every player's signed result above.
+    // Keep the underlying roster for active or unresolved tables only.
+    roster.hidden=compact;
+    roster.open=!compact;
+    summary.hidden=true;
   }
   renderCalculationTitles(compact);
 }
