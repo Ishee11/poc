@@ -364,9 +364,17 @@ async function openConnectionStatus(t){
   await waitVisible(t,warningTrigger,"actionable connection summary");await assertTargets(t,[warningTrigger]);
   await tap(t,warningTrigger);await waitVisible(t,warningDialog,"connection detail dialog");
   assert.ok(await visible(t,"#global-sync-bar")||await visible(t,"#session-sync-status"),"warning summary must reveal meaningful status details");
+  assert.equal(await evalJS(t,`document.querySelector(${JSON.stringify(warningDialog)}).matches(":modal")&&document.querySelector(${JSON.stringify(warningDialog)}).contains(document.activeElement)`),true,"connection details use a focused native modal");
+  await assertTargets(t,["#session-connection-close"]);
 }
-async function closeConnectionStatus(t){
-  await pressKey(t,"Escape");await until(t,`!${testVisible(warningDialog)}`,"connection detail closed");
+async function closeConnectionStatus(t,{touchRepeat=false}={}){
+  if(touchRepeat){
+    const xy=await point(t,"#session-connection-close");await touch(t,xy);
+    await until(t,`!${testVisible(warningDialog)}`,"actual connection close touch");await touch(t,xy);
+    assert.equal(await evalJS(t,modalOpen),false,"closing connection modal cannot click through into a gameplay dialog");
+  }else await pressKey(t,"Escape");
+  await until(t,`!${testVisible(warningDialog)}`,"connection detail closed");
+  if(await visible(t,warningTrigger))assert.equal(await evalJS(t,`document.activeElement===document.querySelector(${JSON.stringify(warningTrigger)})`),true,"restore focus to visible connection summary");
   await delay(350);
 }
 const pulseTableConnection=async()=>{
@@ -394,7 +402,9 @@ async function checkChangingConnection(t,total){
     const warning=await evalJS(t,`document.querySelector(${JSON.stringify(warningDialog)}).innerText`);
     assert.match(warning,/офлайн|нет сети|без сети|offline/i,"actual offline condition explained");
     assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"connection details overlap/shift the underlying table");
-    await closeConnectionStatus(t);
+    await closeConnectionStatus(t,{touchRepeat:true});
+    const durable=(await journal(t)).find(row=>row.sessionId===id);
+    assert.equal(durable?.commands.length,1,"repeated close touch must not queue a second offline action");
   }finally{releaseAck();holdNextBuyAck=null;}
   await setOffline(t,false);await evalJS(t,'window.dispatchEvent(new Event("online"))');
   await waitClean(t,1,total+nominal);await until(t,`!${testVisible(warningTrigger)}`,"verified recovered status quiet");
