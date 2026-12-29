@@ -261,7 +261,7 @@ func (h *AccountHandler) currentPrincipal(r *http.Request) (*usecase.AuthPrincip
 		return nil, entity.ErrUnauthorized
 	}
 
-	return h.authUC.CurrentUser(r.Context(), cookie.Value)
+	return apiPrincipal(r, h.authUC, cookie.Value)
 }
 
 func playerResponses(players []usecase.PlayerDTO) []PlayerDTO {
