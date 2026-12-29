@@ -118,8 +118,8 @@ const server=createServer(async(req,res)=>{
     req.on("close",()=>streams.delete(res));return;
   }
   if(path==="/push/config") return json({enabled:false});
-  if(path==="/sessions/ledger") return json({session:session(),players:rows(),operations:ops});
-  if(path==="/sessions") return json(u.searchParams.has("session_id")?session():deleted?[]:[session()]);
+  if(path==="/sessions/ledger") return deleted?json({error:"session_not_found"},404):json({session:session(),players:rows(),operations:ops});
+  if(path==="/sessions") return u.searchParams.has("session_id")?(deleted?json({error:"session_not_found"},404):json(session())):json(deleted?[]:[session()]);
   if(path==="/sessions/players") return json(rows());
   if(path==="/sessions/operations") return json(ops);
   if(path==="/sessions/history"){
@@ -408,7 +408,7 @@ async function compactTableScenario(count,width,height){
     await noMutationSince(t,0,0);await closeDialog(t);await noMutationSince(t,0,0);
     assert.equal(await visible(t,deleteAction),false,"closing confirmation does not reopen clutter");
     assert.equal(await evalJS(t,`document.activeElement===document.querySelector(${JSON.stringify(menuTrigger)})`),true,"restore focus to visible menu trigger");
-    if(count===1){
+    if(count===1&&width===390){
       // On a cached, verified table, common actions remain available offline;
       // destructive administrative deletion may not be queued or executed.
       await setOffline(t,true);await waitVisible(t,"#global-sync-bar");
@@ -447,7 +447,7 @@ async function compactTableScenario(count,width,height){
   console.log(`PASS compact table ${width}×${height}, ${count} players: hidden clutter, accessible menu, preview/cancel safety`);
 }
 try {
-  for(const [count,width,height] of [[0,375,667],[1,390,844],[12,375,667],[12,390,844]])await compactTableScenario(count,width,height);
+  for(const [count,width,height] of [[0,375,667],[0,390,844],[1,375,667],[1,390,844],[12,375,667],[12,390,844]])await compactTableScenario(count,width,height);
   resetFixture(7);
   const device=await tab(390,844);
   await stateIs(device,`s.session?.id===${JSON.stringify(id)} && s.session?.totalChips===${roster.length*openingAmount} && s.players.length===7 && s.replayIdentityVerified===true && s.localRuntimeStatus==="available"`,"verified durable table");
