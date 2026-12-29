@@ -18,7 +18,7 @@ const names=["Алексей","Борис","Владимир","Геннадий"
 const roster=names.map((name,i)=>({player_id:"fixture-player-"+i,name,player_name:name}));
 const [a,b,c]=roster;
 const openingAmount=1000, nominal=750;
-let finishedAt=null, finished=false, eventCount=0, lostAck=false;
+let finishedAt=null, finished=false, eventCount=0, lostAck=false, authEnabled=true;
 const epoch=Date.parse("2026-01-01T10:00:00Z");
 const nextTime=()=>new Date(epoch+(++eventCount)*1000).toISOString();
 const ops=roster.map((p,i)=>({id:"initial-"+i,type:"buy_in",player_id:p.player_id,chips:openingAmount,created_at:nextTime()})).reverse();
@@ -98,7 +98,7 @@ const server=createServer(async(req,res)=>{
       return json(ack);
     }catch(error){fixtureErrors.push(String(error));return json({error:"fixture_failure"},500);}
   }
-  if(path==="/auth/config") return json({enabled:true,offline_first_version:1,offline_timestamp_version:1});
+  if(path==="/auth/config") return json({enabled:authEnabled,offline_first_version:1,offline_timestamp_version:1});
   if(path==="/auth/me") return json({user:{id:owner,role:"user"}});
   if(path==="/account") return json({player:a,onboarding_required:false});
   if(path==="/sessions/events"){
@@ -158,8 +158,8 @@ function cdp(method,params={},sessionId) {
     proc.stdio[3].write(JSON.stringify({id,method,params,sessionId})+'\0');
   });
 }
-async function tab(width=390,height=844) {
-  const {targetId} = await cdp("Target.createTarget",{url:"about:blank"});
+async function tab(width=390,height=844,browserContextId) {
+  const {targetId} = await cdp("Target.createTarget",{url:"about:blank",...(browserContextId?{browserContextId}:{})});
   const {sessionId} = await cdp("Target.attachToTarget",{targetId,flatten:true});
   await cdp("Runtime.enable",{},sessionId); await cdp("Page.enable",{},sessionId);
   await cdp("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:true,screenWidth:width,screenHeight:height},sessionId);
@@ -466,10 +466,47 @@ try {
   await tap(device,`[data-modal-preset-value="${lastTotal}"]`);
   assert.equal(await evalJS(device,`document.querySelector(${JSON.stringify(amount)}).value`),String(lastTotal));
   await noMutationSince(device,...rejoinBefore);
+  await tap(device,confirm);
+  await waitClean(device,rejoinBefore[1]+1,0);
+  assert.ok(rows().every(p=>!p.in_game),"all exit records were confirmed");
+  assert.equal(committed.at(-1).body.chips,lastTotal);
+  const finishBefore=[attempts.length,committed.length];
+  await tap(device,"#finish-session-btn");
+  await until(device,modalOpen,"balanced finish review");
+  await waitVisible(device,confirm,"explicit finish confirmation");
+  assert.equal(await evalJS(device,`document.querySelector(${JSON.stringify(confirm)}).disabled`),false);
+  await noMutationSince(device,...finishBefore);
   await closeDialog(device);
+  await noMutationSince(device,...finishBefore);
+
+  // The legacy/public online path does not have a durable authenticated
+  // command journal. It must fall back to explicit confirmation; double
+  // cannot be offered as a misleading pair of independent HTTP writes.
+  // Inject a remote rejoin on the fixture (no real application write).
+  insert("buy_in",c.player_id,1000);
+  authEnabled=false;
+  const {browserContextId}=await cdp("Target.createBrowserContext",{});
+  try {
+    const direct=await tab(390,844,browserContextId);
+    await stateIs(direct,`!s.authUiEnabled && s.authChecked && s.session?.id===${JSON.stringify(id)} && s.sessionDataSource==="server" && s.session.totalChips===1000`,"public online table");
+    await tap(direct,"#session-buy-in-default-btn");await waitVisible(direct,amount);
+    await setAmount(direct,600);await tap(direct,confirm);
+    await until(direct,'document.querySelector("#modal-root").hidden',"public default saved");
+    const directBefore=[attempts.length,committed.length];
+    await tap(direct,quick(c));await waitVisible(direct,amount,"online-only requires explicit buy-in");
+    assert.equal(await evalJS(direct,`document.querySelector(${JSON.stringify(amount)}).value`),"600");
+    await delay(350);
+    assert.deepEqual([attempts.length,committed.length],directBefore,"public quick action sent an implicit write");
+    await closeDialog(direct);
+    await openSheet(direct,c);
+    const double=sheetAction("double");
+    if(await visible(direct,double))assert.equal(await evalJS(direct,`document.querySelector(${JSON.stringify(double)}).disabled`),true);
+    await closeDialog(direct);
+    assert.deepEqual([attempts.length,committed.length],directBefore);
+  } finally {await cdp("Target.disposeBrowserContext",{browserContextId});}
   assert.deepEqual(fixtureErrors,[]);
   assert.deepEqual(exceptions,[]);
-  console.log("PASS quick-table: explicit default; accidental double-tap once; exact target undo; atomic offline 2×, SW reload & lost-ACK reconciliation; 375/390, keyboard and safe area; invalid/cashout/exit/finish review safety.");
+  console.log("PASS quick-table: explicit default; accidental double-tap once; exact target undo; atomic offline 2×, SW reload & lost-ACK reconciliation; 375/390, keyboard and safe area; invalid/cashout/exit/finish review and online-only fallback safety.");
 } finally {
   try {
     proc.kill("SIGTERM");
