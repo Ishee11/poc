@@ -69,7 +69,7 @@ import {
 import { state } from "../state.js";
 import {readBuyInNominal,saveBuyInNominal,readLastSessionIntent,saveLastSessionIntent,noteSessionIntentAck,
   resolveSessionIntentOperation,noteSessionIntentUndone,quickBuyGuard,quickBuyKey,QUICK_BUY_FEEDBACK_MS,
-  makePointerIntentGate} from "../session-workflow.js";
+  makePointerIntentGate,makeSpatialQuickIntentGuard} from "../session-workflow.js";
 import { deriveSyncUIStatus, SYNC_UI_STATUSES } from "../sync-status.js";
 import { shouldUseLocalFirstSessionWrites } from "../rollout.js";
 import {
@@ -1609,6 +1609,13 @@ function renderPlayerSelect(selectId, players) {
 
 let sheetPointerBlockUntil=0;
 const tablePointerGate=makePointerIntentGate({now:()=>performance.now()});
+const tableSpatialQuickGuard=makeSpatialQuickIntentGuard({now:()=>performance.now()});
+function tablePhysicalClick(event){
+  if(!event?.isTrusted||event.detail===0||document.body.dataset.screen!=="session")return null;
+  return {scope:accountScope(),sessionId:state.activeSessionId,
+    pointerType:event.pointerType||(event.sourceCapabilities?.firesTouchEvents?"touch":"mouse"),
+    x:event.clientX,y:event.clientY};
+}
 let releaseGestureTimer=null;
 function releaseTableGestureGeometry(){
   clearTimeout(releaseGestureTimer);releaseGestureTimer=null;
@@ -1682,7 +1689,8 @@ export function initSessionActions() {
     const button=event.target.closest?.("button");
     const clickThrough=performance.now()<sheetPointerBlockUntil&&button&&
       (button.id==="modal-confirm-btn"||isSessionMutationControl(button));
-    if(!matched||clickThrough){event.preventDefault();event.stopImmediatePropagation();}
+    const spatialRepeat=identity!==null&&tableSpatialQuickGuard.isRepeat(tablePhysicalClick(event));
+    if(!matched||clickThrough||spatialRepeat){event.preventDefault();event.stopImmediatePropagation();}
     if(!tablePointerGate.hasActive()){
       clearTimeout(releaseGestureTimer);releaseGestureTimer=setTimeout(releaseTableGestureGeometry,0);
     }
@@ -1779,7 +1787,7 @@ export function initSessionActions() {
       }else if(!amount){
         await withDialogButton(button,configureBuyInNominal);
       }else if(Number(button.dataset.buyAmount)===amount){
-        await quickBuy(quickPlayerId,amount);
+        await quickBuy(quickPlayerId,amount,1,event);
       }else renderPlayers();
       return;
     }
@@ -2115,7 +2123,7 @@ async function configureBuyInNominal(){
     showNotice(t("session.buyInDefaultChanged"),"success");
   }
 }
-async function quickBuy(playerId,amount,count=1){
+async function quickBuy(playerId,amount,count=1,pointerEvent=null){
   const target=gameplayTarget(playerId);
   if(!target.inContext()||!target.player()||readBuyInNominal(target.scope,target.sessionId)!==amount)return;
   if(!target.player().in_game){
@@ -2129,6 +2137,10 @@ async function quickBuy(playerId,amount,count=1){
   if(!Number.isSafeInteger(amount)||amount<=0||![1,2].includes(count)||!Number.isSafeInteger(amount*count))return;
   const key=quickBuyKey(target.scope,target.sessionId,playerId,amount);
   const release=quickBuyGuard.acquire(key); if(!release)return;
+  // Before any async persistence or rendering can move the row, latch the
+  // coordinates of this accepted physical quick activation. Another player's
+  // deliberate tap elsewhere remains available while this write is pending.
+  tableSpatialQuickGuard.note(tablePhysicalClick(pointerEvent));
   renderPlayers();
   let accepted=false;
   try {

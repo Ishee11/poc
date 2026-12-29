@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readBuyInNominal,saveBuyInNominal,readLastSessionIntent,saveLastSessionIntent,noteSessionIntentAck,
-  resolveSessionIntentOperation,noteSessionIntentUndone,makeQuickIntentGuard,quickBuyKey,makePointerIntentGate } from "../web/js/session-workflow.js";
+  resolveSessionIntentOperation,noteSessionIntentUndone,makeQuickIntentGuard,quickBuyKey,makePointerIntentGate,makeSpatialQuickIntentGuard } from "../web/js/session-workflow.js";
 test("nominal has no guessed default, is explicit and scoped to account and table",()=>{
   assert.equal(readBuyInNominal("account:A","t1"),null);
   for(const amount of [0,-5,1.5,NaN,Number.MAX_SAFE_INTEGER+1,"5000"])assert.equal(saveBuyInNominal("account:A","t1",amount),false);
@@ -67,4 +67,27 @@ test("pointer identity binds the original player, amount, and action despite lay
   assert.equal(guard.click("table:A:open"),false);
   guard.down(11,"table:A:open");guard.up(11);t+=1201;
   assert.equal(guard.click("table:A:open"),false);
+});
+
+
+test("same-location rapid physical repeat cannot activate a row retargeted between taps",()=>{
+  let t=1000;const guard=makeSpatialQuickIntentGuard({now:()=>t});
+  const original={scope:"account:A",sessionId:"table",pointerType:"touch",x:320,y:480};
+  assert.equal(guard.isRepeat(original),false);
+  guard.note(original);t+=35;
+  assert.equal(guard.isRepeat(original),true,"even a different player at the original point is a repeat");
+  assert.equal(guard.isRepeat({...original,x:324,y:486}),true,"small touch jitter is tolerated");
+  const elsewhere={...original,y:536};
+  assert.equal(guard.isRepeat(elsewhere),false,"another row remains available");
+  assert.equal(guard.isRepeat({...original,scope:"account:B"}),false);
+  assert.equal(guard.isRepeat({...original,sessionId:"other-table"}),false);
+  assert.equal(guard.isRepeat({...original,pointerType:"mouse"}),false);
+  assert.equal(guard.isRepeat(null),false,"keyboard and nonphysical activation remain independent");
+  guard.note(elsewhere);t+=364;
+  assert.equal(guard.isRepeat(original),true);
+  t+=1;
+  assert.equal(guard.isRepeat(original),false,"original location is reusable after 400ms");
+  assert.equal(guard.isRepeat(elsewhere),true,"an independent quick tap has its own interval");
+  t+=35;
+  assert.equal(guard.isRepeat(elsewhere),false);
 });

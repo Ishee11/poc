@@ -122,3 +122,25 @@ export function makePointerIntentGate({now=()=>Date.now(),maxClickLagMs=1200}={}
     reset(){active.clear();completed=null;},
   };
 }
+
+// A fast second physical tap at the same spot is usually the first tap's
+// repetition, even if a sync/last-record strip has moved another player into
+// that spot. Do not infer this from player identity: distinct positions and
+// keyboard actions remain independent. Store only accepted gesture starts.
+export function makeSpatialQuickIntentGuard({now=()=>Date.now(),quietMs=QUICK_BUY_FEEDBACK_MS,radiusPx=8}={}) {
+  let recent=[];
+  const valid=gesture=>gesture?.scope&&gesture.sessionId&&gesture.pointerType&&
+    Number.isFinite(gesture.x)&&Number.isFinite(gesture.y);
+  function prune() { recent=recent.filter(entry=>now()-entry.at<quietMs); }
+  return {
+    note(gesture){
+      if(!valid(gesture))return;
+      prune();recent.push({...gesture,at:now()});
+    },
+    isRepeat(gesture){
+      if(!valid(gesture))return false;
+      prune();return recent.some(entry=>entry.scope===gesture.scope&&entry.sessionId===gesture.sessionId&&
+        entry.pointerType===gesture.pointerType&&Math.hypot(entry.x-gesture.x,entry.y-gesture.y)<=radiusPx);
+    },
+  };
+}
