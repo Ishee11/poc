@@ -85,7 +85,7 @@ export function conflictJournal(sessionId, review, server) {
     fieldCopy(review.snapshot.session,['status','localFinishPending','totalBuyIn','totalCashOut','totalChips']) : null,
     server_at_read:server?.session_id === sessionId ? fieldCopy(server.session,['status','totalBuyIn','totalCashOut','totalChips']) : null,
     commands:review.commands.filter(c=>c.session_id===sessionId).map(c=>({...fieldCopy(c,fields),
-      payload:fieldCopy(c.payload,['request_id','session_id','client_id','player_id','chips','target_operation_id','chip_rate','big_blind','currency','name']),
+      payload:fieldCopy(c.payload,['request_id','session_id','client_id','player_id','chips','target_operation_id','chip_rate','big_blind','default_buy_in_chips','currency','name']),
       error:{...fieldCopy(c.last_error_details,['status','code']),...fieldCopy(c.last_error_details?.details,['remaining_chips'])}}))};
 }
 

@@ -46,11 +46,33 @@ func TestAPIIntegration_OfflineLifecycleAndExpectedAccount(t *testing.T) {
 		}
 		return rec
 	}
+	// Explicit nominal writes require their own rollback-safe URL, exact
+	// account, durable identity, valid amount, and an exact acknowledgement.
+	route := "/offline/v1/sessions/start-with-buy-in"
+	nominal := map[string]any{"chip_rate": 2, "big_blind": 50, "currency": "RUB", "default_buy_in_chips": 7500}
+	req("POST", route, nominal, a, "owner-a", 400)
+	nid := uuid.NewString()
+	nominal["client_id"] = nid
+	req("POST", route, nominal, b, "owner-a", 401)
+	for i := 0; i < 2; i++ {
+		ack := struct {
+			SessionID string `json:"session_id"`
+			Nominal   int64  `json:"default_buy_in_chips"`
+		}{}
+		decodeJSON(t, req("POST", route, nominal, a, "owner-a", 200), &ack)
+		if ack.SessionID != nid || ack.Nominal != 7500 {
+			t.Fatalf("wrong explicit start receipt: %+v", ack)
+		}
+	}
+	nominal["default_buy_in_chips"] = 8000
+	req("POST", route, nominal, a, "owner-a", 409)
+	delete(nominal, "default_buy_in_chips")
+	req("POST", route, nominal, a, "owner-a", 400)
 	sid := uuid.NewString()
 	pid := uuid.NewString()
 	start := map[string]any{"client_id": sid, "chip_rate": 1, "big_blind": 100, "currency": "RUB"}
 	create := map[string]any{"client_id": pid, "name": "Offline fixture", "request_id": "offline-create-fixture-" + uuid.NewString()}
-	for _, path := range []string{"sessions/start", "players", "operations/buy-in", "operations/cash-out", "operations/reverse", "sessions/finish"} {
+	for _, path := range []string{"sessions/start", "sessions/start-with-buy-in", "players", "operations/buy-in", "operations/cash-out", "operations/reverse", "sessions/finish"} {
 		req("POST", "/offline/v1/"+path, map[string]any{}, a, "", 401)
 		req("POST", "/offline/v1/"+path, map[string]any{}, nil, "guest", 401)
 	}

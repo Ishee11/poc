@@ -245,13 +245,47 @@ definitions:
       player_id:
         type: string
     type: object
+  http.StartSessionWithBuyInRequest:
+    properties:
+      big_blind:
+        type: integer
+      chip_rate:
+        type: integer
+      client_id:
+        type: string
+      currency:
+        type: string
+      default_buy_in_chips:
+        maximum: 9007199254740991
+        minimum: 1
+        type: integer
+      occurred_at:
+        type: string
+    required:
+    - default_buy_in_chips
+    type: object
+  http.StartSessionWithBuyInResponse:
+    properties:
+      default_buy_in_chips:
+        type: integer
+      session_id:
+        type: string
+    type: object
   http.StartSessionRequest:
     properties:
       big_blind:
         type: integer
       chip_rate:
         type: integer
+      client_id:
+        type: string
       currency:
+        type: string
+      default_buy_in_chips:
+        maximum: 9007199254740991
+        minimum: 1
+        type: integer
+      occurred_at:
         type: string
     type: object
   usecase.AccountOwnershipDTO:
@@ -316,11 +350,19 @@ definitions:
         type: string
       currency:
         $ref: '#/definitions/entity.Currency'
+      default_buy_in_chips:
+        maximum: 9007199254740991
+        minimum: 1
+        type: integer
       expenses_closed:
         type: boolean
       finished_at:
         type: string
+      finished_occurred_at:
+        type: string
       session_id:
+        type: string
+      started_occurred_at:
         type: string
       status:
         $ref: '#/definitions/entity.Status'
@@ -1192,6 +1234,80 @@ paths:
           schema:
             $ref: '#/definitions/http.ErrorResponse'
       summary: Get session players
+      tags:
+      - sessions
+  /offline/v1/sessions/start-with-buy-in:
+    post:
+      consumes:
+      - application/json
+      description: Requires client_id and default_buy_in_chips. Exact replays acknowledge
+        the same creation.
+      parameters:
+      - description: Expected account
+        in: header
+        name: X-Poker-Account
+        required: true
+        type: string
+      - description: offline session with buy-in
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/http.StartSessionWithBuyInRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.StartSessionWithBuyInResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+      summary: Replay an offline session creation with a standard buy-in
+      tags:
+      - sessions
+  /sessions/start-with-buy-in:
+    post:
+      consumes:
+      - application/json
+      description: Requires default_buy_in_chips. Does not record purchases.
+      parameters:
+      - description: session with buy-in
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/http.StartSessionWithBuyInRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.StartSessionWithBuyInResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+      summary: Start session with a standard buy-in in chips
       tags:
       - sessions
   /sessions/start:

@@ -75,3 +75,26 @@ Set the deployment flag to `false` and clear or set the cohort override to `fals
 This immediately restores online-first writes after reload. Do not delete IndexedDB:
 already queued commands remain durable and visible, and can be replayed after the
 incident is understood or the feature is re-enabled.
+
+### Session buy-in default (schema 27, PWA shell v33)
+
+New tables carry their starting buy-in in whole chips, not money. At creation
+the suggested amount is 100 × the big blind until edited. No ledger operation
+is created by setting it. The shared amount belongs to that table; the
+existing quick-buy preference can override it for one account/table/device.
+Existing sessions are not backfilled.
+
+For deployment, keep the same PostgreSQL volume. Migration 27 only adds a
+nullable column. Use the existing exact migration-tree allowlist and approved
+old→new compatibility edge after testing the old application on the new
+schema; do not disable the release gate. **Roll back the application only**,
+not the DB migration (down would discard new settings).
+
+Starts with an explicit amount use the dedicated start-with-buy-in endpoint
+and must receive that amount in the acknowledgement. On an old server, leave
+these starts queued; never redirect them to the older endpoint. Existing
+queued starts with no amount keep their original endpoint and identity.
+IndexedDB v3 preserves the existing queue and closes stale v2 handles. On
+rollback a v2 browser shell cannot use the upgraded local DB: restore the
+compatible app/shell to resume offline work. Never clear browser storage or
+uninstall the PWA to force a downgrade.

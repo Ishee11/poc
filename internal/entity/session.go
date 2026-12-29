@@ -21,6 +21,7 @@ type Session struct {
 	id                                    SessionID
 	chipRate                              valueobject.ChipRate
 	bigBlind                              int64
+	defaultBuyInChips                     *int64
 	currency                              Currency
 	status                                Status
 	createdAt                             time.Time
@@ -75,12 +76,16 @@ func RestoreSession(
 func (s *Session) ID() SessionID                  { return s.id }
 func (s *Session) ChipRate() valueobject.ChipRate { return s.chipRate }
 func (s *Session) BigBlind() int64                { return s.bigBlind }
-func (s *Session) Currency() Currency             { return s.currency }
-func (s *Session) Status() Status                 { return s.status }
-func (s *Session) TotalBuyIn() int64              { return s.totalBuyInCache }
-func (s *Session) TotalCashOut() int64            { return s.totalCashOutCache }
-func (s *Session) TotalChips() int64              { return s.totalBuyInCache - s.totalCashOutCache }
-func (s *Session) ExpensesClosed() bool           { return s.expensesClosed }
+
+// DefaultBuyInChips is a suggestion recorded at creation, not a ledger entry.
+func (s *Session) DefaultBuyInChips() *int64         { return s.defaultBuyInChips }
+func (s *Session) SetDefaultBuyInChips(chips *int64) { s.defaultBuyInChips = chips }
+func (s *Session) Currency() Currency                { return s.currency }
+func (s *Session) Status() Status                    { return s.status }
+func (s *Session) TotalBuyIn() int64                 { return s.totalBuyInCache }
+func (s *Session) TotalCashOut() int64               { return s.totalCashOutCache }
+func (s *Session) TotalChips() int64                 { return s.totalBuyInCache - s.totalCashOutCache }
+func (s *Session) ExpensesClosed() bool              { return s.expensesClosed }
 
 func (s *Session) BuyIn(chips int64) error {
 	if s.status != StatusActive {

@@ -51,6 +51,7 @@ export function validatePersistedSessionCommand(command) {
     if (command.kind === "start_session" && (payload.client_id !== command.session_id ||
         !Number.isSafeInteger(payload.chip_rate) || payload.chip_rate <= 0 ||
         !Number.isSafeInteger(payload.big_blind) || payload.big_blind <= 0 ||
+        (payload.default_buy_in_chips !== undefined && (!Number.isSafeInteger(payload.default_buy_in_chips) || payload.default_buy_in_chips <= 0)) ||
         !["RUB", "USD"].includes(payload.currency))) throw new TypeError("Invalid session start");
     if (command.kind === "create_player" && (typeof payload.client_id !== "string" ||
         typeof payload.name !== "string" || !payload.name.trim())) throw new TypeError("Invalid player creation");
@@ -97,7 +98,7 @@ export function sendPersistedCommand(command, expectedAccount, api, { timestampV
   const occurredAt = timestampVersion === 1 ? replayOccurredAt(command.created_at) : undefined;
   switch (command.kind) {
     case "start_session": return api.startSession({ ...identity, occurredAt, sessionId, chipRate: payload.chip_rate,
-      bigBlind: payload.big_blind, currency: payload.currency });
+      bigBlind: payload.big_blind, ...(payload.default_buy_in_chips !== undefined && { defaultBuyInChips: payload.default_buy_in_chips }), currency: payload.currency });
     case "create_player": return api.createPlayer(payload.name, { ...identity, playerId: payload.client_id });
     case "finish_session": return api.finishSession({ ...identity, occurredAt, sessionId });
     case "buy_in": case "cash_out": {

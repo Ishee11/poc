@@ -1036,6 +1036,117 @@ const docTemplate = `{
                 }
             }
         },
+        "/offline/v1/sessions/start-with-buy-in": {
+            "post": {
+                "description": "Requires client_id and default_buy_in_chips. Exact replays acknowledge the same creation.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Replay an offline session creation with a standard buy-in",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Expected account",
+                        "name": "X-Poker-Account",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "offline session with buy-in",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/http.StartSessionWithBuyInRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.StartSessionWithBuyInResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/sessions/start-with-buy-in": {
+            "post": {
+                "description": "Requires default_buy_in_chips. Does not record purchases.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Start session with a standard buy-in in chips",
+                "parameters": [
+                    {
+                        "description": "session with buy-in",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/http.StartSessionWithBuyInRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.StartSessionWithBuyInResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/sessions/start": {
             "post": {
                 "description": "Create new poker session",
@@ -1635,6 +1746,45 @@ const docTemplate = `{
                 }
             }
         },
+        "http.StartSessionWithBuyInRequest": {
+            "type": "object",
+            "required": [
+                "default_buy_in_chips"
+            ],
+            "properties": {
+                "big_blind": {
+                    "type": "integer"
+                },
+                "chip_rate": {
+                    "type": "integer"
+                },
+                "client_id": {
+                    "type": "string"
+                },
+                "currency": {
+                    "type": "string"
+                },
+                "default_buy_in_chips": {
+                    "type": "integer",
+                    "maximum": 9007199254740991,
+                    "minimum": 1
+                },
+                "occurred_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "http.StartSessionWithBuyInResponse": {
+            "type": "object",
+            "properties": {
+                "default_buy_in_chips": {
+                    "type": "integer"
+                },
+                "session_id": {
+                    "type": "string"
+                }
+            }
+        },
         "http.StartSessionRequest": {
             "type": "object",
             "properties": {
@@ -1644,7 +1794,18 @@ const docTemplate = `{
                 "chip_rate": {
                     "type": "integer"
                 },
+                "client_id": {
+                    "type": "string"
+                },
                 "currency": {
+                    "type": "string"
+                },
+                "default_buy_in_chips": {
+                    "type": "integer",
+                    "maximum": 9007199254740991,
+                    "minimum": 1
+                },
+                "occurred_at": {
                     "type": "string"
                 }
             }
@@ -1744,13 +1905,24 @@ const docTemplate = `{
                 "currency": {
                     "$ref": "#/definitions/entity.Currency"
                 },
+                "default_buy_in_chips": {
+                    "type": "integer",
+                    "maximum": 9007199254740991,
+                    "minimum": 1
+                },
                 "expenses_closed": {
                     "type": "boolean"
                 },
                 "finished_at": {
                     "type": "string"
                 },
+                "finished_occurred_at": {
+                    "type": "string"
+                },
                 "session_id": {
+                    "type": "string"
+                },
+                "started_occurred_at": {
                     "type": "string"
                 },
                 "status": {

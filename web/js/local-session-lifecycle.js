@@ -1,3 +1,4 @@
+import { standardBuyInForBlind } from "./session-workflow.js";
 import { validGameTime } from "./game-time.js";
 import { createRequestId } from "./network-contract.js";
 
@@ -10,12 +11,13 @@ export function lifecycleCommand(kind, sessionId, sequence, payload, requestId =
   };
 }
 
-export function newLocalSession({ sessionId, chipRate, bigBlind, currency, now = new Date().toISOString() }) {
-  if (!Number.isSafeInteger(chipRate) || chipRate <= 0 || !Number.isSafeInteger(bigBlind) || bigBlind <= 0)
+export function newLocalSession({ sessionId, chipRate, bigBlind, defaultBuyInChips = standardBuyInForBlind(bigBlind), currency, now = new Date().toISOString() }) {
+  if (!Number.isSafeInteger(chipRate) || chipRate <= 0 || !Number.isSafeInteger(bigBlind) || bigBlind <= 0 ||
+      !Number.isSafeInteger(defaultBuyInChips) || defaultBuyInChips <= 0)
     throw new TypeError("Invalid session parameters");
   return {
     session_id: sessionId,
-    session: { id: sessionId, status: "active", chipRate, bigBlind, currency, createdAt: now,
+    session: { id: sessionId, status: "active", chipRate, bigBlind, defaultBuyInChips, currency, createdAt: now,
       totalBuyIn: 0, totalCashOut: 0, totalChips: 0, canMutate: true, localStartPending: true },
     players: [], operations: [], cached_at: now, local_revision: 1, last_server_refresh_status: "local",
   };

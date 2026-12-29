@@ -28,7 +28,7 @@ func (r *SessionRepository) FindByID(
 	ctx := context.Background()
 
 	row := tx.QueryRow(ctx, `
-		SELECT id, chip_rate, big_blind, currency, status, created_at, finished_at, expenses_closed, total_buy_in, total_cash_out,
+		SELECT id, chip_rate, big_blind, default_buy_in_chips, currency, status, created_at, finished_at, expenses_closed, total_buy_in, total_cash_out,
             started_occurred_at, CASE WHEN status='finished' AND finished_at=finish_occurred_recorded_at THEN finished_occurred_at END
         FROM sessions
 		WHERE id = $1
@@ -38,6 +38,7 @@ func (r *SessionRepository) FindByID(
 		id                                    string
 		chipRate                              int64
 		bigBlind                              int64
+		defaultBuyInChips                     *int64
 		currency                              entity.Currency
 		status                                string
 		createdAt                             time.Time
@@ -51,7 +52,7 @@ func (r *SessionRepository) FindByID(
 	err := row.Scan(
 		&id,
 		&chipRate,
-		&bigBlind,
+		&bigBlind, &defaultBuyInChips,
 		&currency,
 		&status,
 		&createdAt,
@@ -86,6 +87,7 @@ func (r *SessionRepository) FindByID(
 		totalBuyIn,
 		totalCashOut,
 	)
+	restored.SetDefaultBuyInChips(defaultBuyInChips)
 	restored.SetStartedOccurredAt(startedOccurredAt)
 	restored.SetFinishedOccurredAt(finishedOccurredAt)
 	return restored, nil
@@ -102,9 +104,9 @@ func (r *SessionRepository) Save(
 
 	_, err := tx.Exec(ctx, `
 		INSERT INTO sessions (
-			id, chip_rate, big_blind, currency, status, created_at, finished_at, expenses_closed, total_buy_in, total_cash_out, started_occurred_at, finished_occurred_at, finish_occurred_recorded_at
+			id, chip_rate, big_blind, currency, status, created_at, finished_at, expenses_closed, total_buy_in, total_cash_out, started_occurred_at, finished_occurred_at, finish_occurred_recorded_at, default_buy_in_chips
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,$11,$12,$7)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,$11,$12,$7,$13)
 		ON CONFLICT (id) DO UPDATE SET
 			status = EXCLUDED.status,
 			finished_at = EXCLUDED.finished_at,
@@ -124,7 +126,7 @@ func (r *SessionRepository) Save(
 		session.ExpensesClosed(),
 		session.TotalBuyIn(),
 		session.TotalCashOut(),
-		session.StartedOccurredAt(), session.FinishedOccurredAt(),
+		session.StartedOccurredAt(), session.FinishedOccurredAt(), session.DefaultBuyInChips(),
 	)
 
 	return err
@@ -138,7 +140,7 @@ func (r *SessionRepository) FindByIDForUpdate(
 	row := tx.QueryRow(
 		context.Background(),
 		`
-		SELECT id, chip_rate, big_blind, currency, status, created_at, finished_at, expenses_closed, total_buy_in, total_cash_out,
+		SELECT id, chip_rate, big_blind, default_buy_in_chips, currency, status, created_at, finished_at, expenses_closed, total_buy_in, total_cash_out,
             started_occurred_at, CASE WHEN status='finished' AND finished_at=finish_occurred_recorded_at THEN finished_occurred_at END
         FROM sessions
 		WHERE id = $1
@@ -151,6 +153,7 @@ func (r *SessionRepository) FindByIDForUpdate(
 		sessionID                             entity.SessionID
 		chipRate                              int64
 		bigBlind                              int64
+		defaultBuyInChips                     *int64
 		currency                              entity.Currency
 		status                                entity.Status
 		createdAt                             time.Time
@@ -164,7 +167,7 @@ func (r *SessionRepository) FindByIDForUpdate(
 	err := row.Scan(
 		&sessionID,
 		&chipRate,
-		&bigBlind,
+		&bigBlind, &defaultBuyInChips,
 		&currency,
 		&status,
 		&createdAt,
@@ -199,6 +202,7 @@ func (r *SessionRepository) FindByIDForUpdate(
 		totalBuyIn,
 		totalCashOut,
 	)
+	restored.SetDefaultBuyInChips(defaultBuyInChips)
 	restored.SetStartedOccurredAt(startedOccurredAt)
 	restored.SetFinishedOccurredAt(finishedOccurredAt)
 	return restored, nil
@@ -207,9 +211,9 @@ func (r *SessionRepository) FindByIDForUpdate(
 // CreateOnly never upserts a client-selected session identity.
 func (r *SessionRepository) CreateOnly(tx usecase.Tx, s *entity.Session) error {
 	tag, err := tx.Exec(context.Background(), `
-        INSERT INTO sessions (id, chip_rate, big_blind, currency, status, created_at, total_buy_in, total_cash_out, started_occurred_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO NOTHING
-    `, s.ID(), s.ChipRate().Value(), s.BigBlind(), s.Currency(), s.Status(), s.CreatedAt(), s.TotalBuyIn(), s.TotalCashOut(), s.StartedOccurredAt())
+        INSERT INTO sessions (id, chip_rate, big_blind, currency, status, created_at, total_buy_in, total_cash_out, started_occurred_at, default_buy_in_chips)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (id) DO NOTHING
+    `, s.ID(), s.ChipRate().Value(), s.BigBlind(), s.Currency(), s.Status(), s.CreatedAt(), s.TotalBuyIn(), s.TotalCashOut(), s.StartedOccurredAt(), s.DefaultBuyInChips())
 	if err != nil {
 		return err
 	}

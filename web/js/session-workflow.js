@@ -19,9 +19,16 @@ function write(key,value) {
   try { globalThis.localStorage.setItem(key,JSON.stringify(value));volatileKeys.delete(key); } catch {volatileKeys.add(key);}
   return true;
 }
-export function readBuyInNominal(scope,sessionId) {
+// Only used when creating a table: never recalculate a past game's amount from its blinds.
+export function standardBuyInForBlind(value) {
+  const blind = Number(value);
+  return validAmount(blind) && validAmount(blind * 100) ? blind * 100 : null;
+}
+
+export function readBuyInNominal(scope,sessionId,session=null) {
   const value=read(keyFor(scope,sessionId,"nominal"));
-  return validAmount(value)?value:null;
+  if (validAmount(value)) return value; // Explicit override for this device/account and table.
+  return session && session.id === sessionId && validAmount(session.defaultBuyInChips) ? session.defaultBuyInChips : null;
 }
 export function saveBuyInNominal(scope,sessionId,amount) {
   return validAmount(amount) && write(keyFor(scope,sessionId,"nominal"),amount);
