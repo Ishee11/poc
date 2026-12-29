@@ -20,7 +20,7 @@ class Source(unittest.TestCase):
         self.run={"id":911,"event":"push","head_sha":SHA,"head_branch":"dev","head_repository":{"full_name":"Ishee11/poc"},
                   "status":"completed","conclusion":"success"}
         self.jobs=[{"name":n,"conclusion":"success"} for n in ("lint","test","web-check","release-contract")]
-    def fetch(self,url):
+    def fetch(self,url,**_):
         if url.startswith(r.GITHUB_RAW): return self.body[url.split(SHA+"/")[1]]
         if "/branches/" in url: v=self.branch
         elif "/git/trees/" in url: v=self.tree
