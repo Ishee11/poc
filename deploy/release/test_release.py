@@ -354,7 +354,8 @@ class Orchestration(unittest.TestCase):
             self.stage()
         self.assertFalse(self.e.calls)
     def test_command_allowlist(self):
-        self.assertEqual(r.parse_command("dev",f"stage {SHA} {TREE} {DIG}")[0],"stage")
+        self.assertEqual(r.parse_command("dev",f"deploy-stream {SHA} {TREE} {DIG} 1 1 1 {'a'*64} 1024")[0],"deploy-stream")
+        with self.assertRaises(r.Refused): r.parse_command("dev",f"stage {SHA} {TREE} {DIG}")
         self.assertEqual(r.parse_command("prod",f"promote {MASTER} {TREE}")[0],"promote")
         for role,cmd in (("dev",f"promote {SHA} {TREE}"),("prod",f"stage {SHA} {TREE} {DIG}"),
                          ("prod",f"promote {MASTER} {TREE};id"),("dev",f"stage {SHA} {TREE} latest"),

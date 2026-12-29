@@ -5,12 +5,16 @@ import binascii
 import copy
 import dataclasses
 import email.utils
+import datetime
+import gzip
+import io
 import fcntl
 import hashlib
 import http.client
 import json
 import os
 import pathlib
+import select
 import re
 import shutil
 import signal
@@ -19,11 +23,13 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import tarfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zlib
 
 REPO = "ghcr.io/ishee11/poc"
 STATE = pathlib.Path("/var/lib/poker-releases")
@@ -31,6 +37,33 @@ CFG = pathlib.Path("/etc/poker-release/config.json")
 OID = r"[0-9a-f]{40}"
 DIGEST = r"sha256:[0-9a-f]{64}"
 HASH = r"[0-9a-f]{64}"
+# This transport is deliberately scoped to the small amd64 Poker dev image.
+# Raising limits or permitting new compression/platform formats is a review.
+STREAM_ARCHIVE_MAX = 128 * 1024**2
+STREAM_EXPANDED_MAX = 512 * 1024**2
+STREAM_JSON_MAX = 2 * 1024**2
+STREAM_LAYERS_MAX = 32
+STREAM_MEMBERS_MAX = STREAM_LAYERS_MAX + 8
+STREAM_IDLE_TIMEOUT = 30
+STREAM_READ_BUDGET = 180
+STREAM_IMPORT_BUDGET = 90
+STREAM_META_BUDGET = 120
+STREAM_DISK_RESERVE = 2 * 1024**3
+LOCAL_DOCKER = "unix:///var/run/docker.sock"
+ARTIFACT_REPO_ID = 1202364841
+ARTIFACT_WORKFLOW_ID = 263274788
+ARTIFACT_WORKFLOW_PATH = ".github/workflows/deploy-dev.yml"
+DECIMAL = r"[1-9][0-9]{0,18}"
+OCI_INDEX = "application/vnd.oci.image.index.v1+json"
+DOCKER_INDEX = "application/vnd.docker.distribution.manifest.list.v2+json"
+IMAGE_MANIFESTS = frozenset({"application/vnd.oci.image.manifest.v1+json",
+                             "application/vnd.docker.distribution.manifest.v2+json"})
+IMAGE_CONFIGS = frozenset({"application/vnd.oci.image.config.v1+json",
+                           "application/vnd.docker.container.image.v1+json"})
+GZIP_LAYERS = frozenset({"application/vnd.oci.image.layer.v1.tar+gzip",
+                         "application/vnd.docker.image.rootfs.diff.tar.gzip"})
+RAW_LAYERS = frozenset({"application/vnd.oci.image.layer.v1.tar",
+                        "application/vnd.docker.image.rootfs.diff.tar"})
 
 
 class Refused(Exception):
@@ -62,18 +95,56 @@ TARGETS = {
 }
 
 
+@dataclasses.dataclass(frozen=True)
+class StreamSpec:
+    manifest_digest: str
+    run_id: int
+    attempt: int
+    artifact_id: int
+    bundle_sha: str
+    bundle_bytes: int
+
+
+def valid_stream_spec(spec):
+    need(isinstance(spec, StreamSpec) and isinstance(spec.manifest_digest,str) and
+         isinstance(spec.bundle_sha,str) and re.fullmatch(DIGEST, spec.manifest_digest) and
+         re.fullmatch(HASH, spec.bundle_sha), "invalid stream identity")
+    need(all(type(v) is int and 0 < v < 10**19 for v in
+             (spec.run_id, spec.attempt, spec.artifact_id, spec.bundle_bytes)) and
+         spec.attempt <= 10000 and spec.bundle_bytes <= STREAM_ARCHIVE_MAX,
+         "stream size or numeric identity outside limits")
+    return spec
+
+
+def artifact_name(spec, sha, tree):
+    valid_stream_spec(spec)
+    need(re.fullmatch(OID,sha) and re.fullmatch(OID,tree), "invalid artifact source identity")
+    # Must be byte-for-byte identical to the trusted build job's tuple.
+    identity = f"{spec.run_id} {spec.attempt} {sha} {tree} {spec.manifest_digest} {spec.bundle_sha} {spec.bundle_bytes}"
+    return "poker-dev-v1-" + hashlib.sha256(identity.encode("ascii")).hexdigest()
+
+
 def parse_command(role, command):
     need(role in TARGETS, "unsupported deployment role")
     # No shell, user-controlled paths, options, hostnames or registry names.
+    need(isinstance(command,str) and len(command) <= 512, "invalid command length")
     parts = command.split(" ")
+    if parts[0] == "deploy-stream":
+        need(role == "dev" and len(parts) == 9, "stream command not allowed for this key")
+        verb,sha,tree,manifest,run,attempt,artifact,bundle_sha,size = parts
+        need(re.fullmatch(OID,sha) and re.fullmatch(OID,tree) and re.fullmatch(DIGEST,manifest) and
+             re.fullmatch(HASH,bundle_sha) and all(re.fullmatch(DECIMAL,x) for x in (run,attempt,artifact,size)),
+             "invalid stream arguments")
+        return verb,sha,tree,valid_stream_spec(StreamSpec(manifest,int(run),int(attempt),int(artifact),bundle_sha,int(size)))
     need(len(parts) in (3, 4), "invalid command")
     verb, sha, tree, *rest = parts
     need(re.fullmatch(OID, sha) and re.fullmatch(OID, tree), "invalid source identity")
-    if (role, verb) == ("dev", "stage"):
-        need(len(rest) == 1 and re.fullmatch(DIGEST, rest[0]), "invalid digest")
-    else:
-        need(not rest and ((role, verb) == ("prod", "promote") or verb == "revert"),
-             "command not allowed for this key")
+    # The installed dev key may only deploy using authenticated artifact
+    # provenance, or revert its current receipt. Historical registry staging
+    # remains an internal code path for compatibility tests/operator rollback
+    # of the handler itself, never a remote bypass of the new dev proof.
+    need(not rest and ((role, verb) == ("prod", "promote") or verb == "revert"),
+         "command not allowed for this key")
     return verb, sha, tree, rest[0] if rest else None
 
 
@@ -229,25 +300,27 @@ def database_ready(t):
     need(result.stdout.strip() == b"t", "database or expected schema not available")
 
 
-def private_dump(t, directory):
+def private_dump(t, directory,deadline=None):
+    def bounded():
+        return {"timeout":time_remaining(deadline)} if deadline is not None else {}
     p = directory / "db.dump"
     # Capacity gate before writing. pg_database_size is deliberately conservative.
     size = int(docker("exec", t.db, "sh", "-ec",
                       """exec psql -XAt -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}" -c 'SELECT pg_database_size(current_database())'""",
-                      stdout=subprocess.PIPE).stdout)
+                      stdout=subprocess.PIPE,**bounded()).stdout)
     need(shutil.disk_usage(directory).free > size + 2 * 1024**3, "insufficient disk headroom; nothing pruned")
     with p.open("xb") as f:
         docker("exec", t.db, "sh", "-ec", 'exec pg_dump -Fc -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}"',
-               stdout=f)
+               stdout=f,**bounded())
         f.flush()
         os.fsync(f.fileno())
     with p.open("rb") as f:
-        toc = docker("exec", "-i", t.db, "pg_restore", "--list", stdin=f, stdout=subprocess.PIPE).stdout
+        toc = docker("exec", "-i", t.db, "pg_restore", "--list", stdin=f, stdout=subprocess.PIPE,**bounded()).stdout
         need(all(b"TABLE DATA public " + table + b" " in toc for table in (b"sessions", b"operations")),
              "backup is missing expected ledger tables")
     # TOC alone is not data validation: traverse and decompress the full custom dump.
     with p.open("rb") as f:
-        docker("exec", "-i", t.db, "pg_restore", "--file=/dev/null", stdin=f, stdout=subprocess.DEVNULL)
+        docker("exec", "-i", t.db, "pg_restore", "--file=/dev/null", stdin=f, stdout=subprocess.DEVNULL,**bounded())
     write_json(directory / "backup.json", {"sha256": digest(p), "bytes": p.stat().st_size})
 
 
@@ -339,6 +412,10 @@ def select_dev_verified(root, tree):
     s = read(d/"transaction.json")
     need(s["phase"] == "dev" and s["status"] == "verified" and s["tree"] == tree,
          "master tree does not match verified dev release")
+    # The artifact path is explicitly authorized for dev only. Keep the
+    # production registry reference/RepoDigest contract unchanged; a future
+    # production import must have its own reviewed approval and checks.
+    need(s.get("transport") != "artifact", "artifact-staged dev is not approved for production promotion")
     t = TARGETS["dev"]
     a, db = inspect("container", t.app), inspect("container", t.db)
     validate(t, a, db)
@@ -462,21 +539,26 @@ def verify_source_blob(entry, want, deadline):
     need(len(content) == size and base64.b64encode(content).decode("ascii") == encoded,
          "source blob length or encoding mismatch")
     git_oid = hashlib.sha1(f"blob {len(content)}\0".encode()+content).hexdigest()  # Git object ID, not a credential.
-    need(git_oid == oid and hashlib.sha256(content).hexdigest() == want,
+    actual = hashlib.sha256(content).hexdigest()
+    need(git_oid == oid and (want is None or actual == want),
          "image assets disagree with official commit")
+    return actual
 
 
-def source_proof(phase, sha, tree, image_assets, approved):
-    deadline = time.monotonic()+SOURCE_CHAIN_BUDGET
+def source_proof(phase, sha, tree, image_assets, approved, deadline=None):
+    deadline = min(deadline if deadline is not None else float("inf"), time.monotonic()+SOURCE_CHAIN_BUDGET)
     branch = current_head(phase, sha, tree, deadline)
     tree_doc = json.loads(get_official(GITHUB_API+"/git/trees/"+tree+"?recursive=1", deadline=deadline))
     paths = {i["path"]:i for i in tree_doc["tree"]}
     expected = paths.get("internal/infra/postgres/migrations", {})
     need(tree_doc["sha"] == tree and not tree_doc["truncated"] and expected.get("type") == "tree"
          and expected.get("sha") in approved, "actual migration tree was not approved")
-    need(len(image_assets) == 2, "image asset fingerprints missing")
-    for path, want in zip(("web/index.html","web/sw.js"), image_assets):
-        verify_source_blob(paths.get(path, {}), want, deadline)
+    # For dev streaming, obtain the source's own asset hashes BEFORE receiving
+    # any candidate bytes. Legacy digest pulls retain their original comparison.
+    need(image_assets is None or len(image_assets) == 2, "image asset fingerprints missing")
+    source_assets = [verify_source_blob(paths.get(path, {}), want, deadline)
+                     for path,want in zip(("web/index.html","web/sw.js"),
+                                         [None,None] if image_assets is None else image_assets)]
     q = urllib.parse.urlencode({"branch":branch, "head_sha":sha, "event":"push", "per_page":5})
     runs = json.loads(get_official(GITHUB_API+"/actions/workflows/ci.yml/runs?"+q, deadline=deadline))["workflow_runs"]
     runs = [i for i in runs if i["event"] == "push" and i["head_sha"] == sha and i["head_branch"] == branch
@@ -487,12 +569,412 @@ def source_proof(phase, sha, tree, image_assets, approved):
     jobs = json.loads(get_official(GITHUB_API+f"/actions/runs/{int(run['id'])}/jobs?filter=latest&per_page=100", deadline=deadline))["jobs"]
     need({"lint","test","web-check","release-contract"} <=
          {job["name"] for job in jobs if job.get("conclusion")=="success"}, "required CI jobs did not pass")
-    return expected["sha"]
+    return (expected["sha"], source_assets) if image_assets is None else expected["sha"]
 
+
+def strict_json(raw):
+    def unique(pairs):
+        doc = {}
+        for k,v in pairs:
+            need(k not in doc, "duplicate JSON key")
+            doc[k] = v
+        return doc
+    def no_constant(_):
+        raise Refused("non-finite JSON value")
+    try:
+        doc = json.loads(raw, object_pairs_hook=unique, parse_constant=no_constant)
+    except (ValueError, UnicodeError, RecursionError):
+        raise Refused("invalid JSON document") from None
+    need(isinstance(doc,dict), "JSON object required")
+    return doc
+
+
+def positive_int(value, maximum=10**19-1):
+    return type(value) is int and 0 < value <= maximum
+
+
+def time_remaining(deadline):
+    left = deadline-time.monotonic()
+    need(left > 0, "stream preflight deadline exhausted; nothing switched")
+    return left
+
+
+def official_repo(doc):
+    return isinstance(doc,dict) and doc.get("id") == ARTIFACT_REPO_ID and \
+        isinstance(doc.get("full_name"),str) and doc["full_name"].lower() == "ishee11/poc"
+
+
+def artifact_proof(spec, sha, tree, deadline):
+    """Independently trust the public GitHub build, not the SSH caller's hash."""
+    valid_stream_spec(spec)
+    expected_name = artifact_name(spec,sha,tree)
+    deadline = min(deadline,time.monotonic()+STREAM_META_BUDGET)
+    def fetch(path):
+        return strict_json(get_official(GITHUB_API+path,deadline=deadline))
+    run_path = f"/actions/runs/{spec.run_id}"
+    # The current run and its numbered attempt are different API resources.
+    # Checking both prevents a replay of an old artifact after a partial rerun.
+    def same_run(run):
+        return (run.get("id") == spec.run_id and run.get("run_attempt") == spec.attempt and
+                run.get("workflow_id") == ARTIFACT_WORKFLOW_ID and run.get("path") == ARTIFACT_WORKFLOW_PATH and
+                run.get("head_sha") == sha and run.get("head_branch") == "dev" and
+                run.get("event") in ("push","workflow_dispatch") and run.get("status") == "in_progress" and
+                run.get("conclusion") is None and official_repo(run.get("repository")) and
+                official_repo(run.get("head_repository")))
+    need(same_run(fetch(run_path)), "artifact is not from the current authorized dev workflow run")
+    attempt_path = f"{run_path}/attempts/{spec.attempt}"
+    need(same_run(fetch(attempt_path)), "artifact workflow attempt identity mismatch")
+    jobs = fetch(attempt_path+"/jobs?per_page=100")
+    rows = jobs.get("jobs")
+    need(isinstance(rows,list) and type(jobs.get("total_count")) is int and
+         jobs["total_count"] == len(rows) and len(rows) <= 100, "incomplete artifact workflow job evidence")
+    def require_job(name,status,conclusion):
+        matched = [j for j in rows if isinstance(j,dict) and j.get("name") == name]
+        need(len(matched)==1, "required artifact workflow job missing or ambiguous")
+        j = matched[0]
+        need(j.get("run_id") == spec.run_id and j.get("run_attempt") == spec.attempt and
+             j.get("head_sha") == sha and j.get("head_branch") == "dev" and
+             j.get("status") == status and j.get("conclusion") == conclusion and
+             isinstance(j.get("labels"),list) and "ubuntu-latest" in j["labels"] and "self-hosted" not in j["labels"],
+             "artifact workflow job not authorized or successful")
+        return j
+    require_job("gate / gate","completed","success")
+    build = require_job("build-dev","completed","success")
+    require_job("apply","in_progress",None)
+    artifact = fetch(f"/actions/artifacts/{spec.artifact_id}")
+    def matches_artifact(a):
+        parent = a.get("workflow_run") if isinstance(a,dict) else None
+        # API size/digest refer to the Actions ZIP, not the raw extracted tar.
+        # The immutable name commits to the raw tar size/hash instead; ZIP
+        # metadata is still required, bounded and consistent across endpoints.
+        return (isinstance(parent,dict) and a.get("id") == spec.artifact_id and
+                a.get("name") == expected_name and a.get("expired") is False and
+                positive_int(a.get("size_in_bytes"),spec.bundle_bytes+1024**2) and
+                isinstance(a.get("digest"),str) and re.fullmatch(DIGEST,a["digest"]) and
+                parent.get("id") == spec.run_id and parent.get("repository_id") == ARTIFACT_REPO_ID and
+                parent.get("head_repository_id") == ARTIFACT_REPO_ID and parent.get("head_branch") == "dev" and
+                parent.get("head_sha") == sha)
+    need(matches_artifact(artifact), "artifact identity, size, hash or run binding mismatch")
+    def timestamp(value):
+        try:
+            ts = datetime.datetime.fromisoformat(value.replace("Z","+00:00"))
+            need(ts.tzinfo is not None, "artifact timestamp has no timezone")
+            return ts
+        except (AttributeError,ValueError,TypeError):
+            raise Refused("artifact timestamp invalid") from None
+    born = timestamp(artifact.get("created_at"))
+    expires = timestamp(artifact.get("expires_at"))
+    need(timestamp(build.get("started_at")) <= born <= timestamp(build.get("completed_at")),
+         "artifact was not created during this successful build attempt")
+    need(born < expires and expires > datetime.datetime.now(datetime.timezone.utc), "artifact has expired")
+    listed = fetch(run_path+"/artifacts?per_page=100")
+    items = listed.get("artifacts")
+    need(isinstance(items,list) and type(listed.get("total_count")) is int and
+         listed["total_count"] == len(items) and len(items) <= 100, "incomplete artifact listing")
+    matches = [a for a in items if isinstance(a,dict) and
+               (a.get("name") == expected_name or a.get("id") == spec.artifact_id)]
+    need(len(matches)==1 and matches_artifact(matches[0]) and
+         all(matches[0].get(k)==artifact.get(k) for k in ("digest","size_in_bytes","created_at","expires_at")),
+         "immutable artifact listing disagrees with official artifact identity")
+    return {"artifact_id":spec.artifact_id,"run_id":spec.run_id,"attempt":spec.attempt,
+            "bundle_sha":spec.bundle_sha,"bundle_bytes":spec.bundle_bytes,
+            "archive_digest":artifact["digest"],"archive_bytes":artifact["size_in_bytes"]}
+
+
+def receive_bundle(spec, path, deadline, fd=0):
+    """Exact bounded stdin to a private, caller-generated path. Never unpack."""
+    valid_stream_spec(spec)
+    deadline = min(deadline,time.monotonic()+STREAM_READ_BUDGET)
+    left = spec.bundle_bytes
+    h = hashlib.sha256()
+    def chunk(n):
+        wait = min(time_remaining(deadline),STREAM_IDLE_TIMEOUT)
+        ready,_,_ = select.select([fd],[],[],wait)
+        need(bool(ready), "stream input timed out; nothing switched")
+        time_remaining(deadline)
+        return os.read(fd,n)
+    created = False
+    try:
+        with path.open("xb") as f:
+            created = True
+            while left:
+                data = chunk(min(1024**2,left))
+                need(bool(data), "truncated stream input")
+                f.write(data); h.update(data); left -= len(data)
+            need(not chunk(1), "extra bytes after stream input")
+            need(h.hexdigest() == spec.bundle_sha, "stream payload hash mismatch")
+            f.flush(); os.fsync(f.fileno())
+    except BaseException:
+        # path was allocated in the handler's own private temp directory. The
+        # caller's context manager also removes its conversion files on error.
+        if created and path.exists(): path.unlink()
+        raise
+
+
+def stream_capacity(root, spec,deadline):
+    """Space for incoming tar, verified layers, canonical tar + daemon + backup."""
+    result = docker("--host",LOCAL_DOCKER,"info","--format","{{.DockerRootDir}}",
+                    stdout=subprocess.PIPE,stdin=subprocess.DEVNULL,timeout=min(10,time_remaining(deadline))).stdout.decode("utf-8").strip()
+    storage = pathlib.Path(result)
+    need(storage.is_absolute() and storage.is_dir(), "unable to determine local Docker storage")
+    tmp_need = spec.bundle_bytes + 2*STREAM_EXPANDED_MAX + 32*1024**2
+    daemon_need = STREAM_EXPANDED_MAX + 32*1024**2
+    if os.stat(root).st_dev == os.stat(storage).st_dev:
+        need(shutil.disk_usage(root).free > tmp_need+daemon_need+STREAM_DISK_RESERVE,
+             "insufficient shared stream storage headroom; nothing pruned")
+    else:
+        need(shutil.disk_usage(root).free > tmp_need+STREAM_DISK_RESERVE and
+             shutil.disk_usage(storage).free > daemon_need+STREAM_DISK_RESERVE,
+             "insufficient stream or Docker storage headroom; nothing pruned")
+
+
+@dataclasses.dataclass(frozen=True)
+class PreparedStreamImage:
+    config_id: str
+    diff_ids: tuple
+    schema: str
+    assets: tuple
+    archive: pathlib.Path
+    tag: str
+    sha: str
+    tree: str
+
+
+def prepare_stream_image(bundle, directory, spec, sha, tree, source_schema, source_assets, deadline):
+    """Verify exact OCI evidence, create our own safe single-image Docker tar."""
+    valid_stream_spec(spec)
+    need(bundle.stat().st_size == spec.bundle_bytes and len(source_assets)==2,
+         "stream size or source proof mismatch")
+    h = hashlib.sha256()
+    with bundle.open("rb") as f:
+        while data := f.read(1024**2):
+            time_remaining(deadline); h.update(data)
+    need(h.hexdigest()==spec.bundle_sha,"stream bundle hash changed before validation")
+    used = set()
+    members = {}
+    cursor = 0
+    try:
+        # r: deliberately does not accept a compressed *outer* archive.
+        with tarfile.open(bundle,mode="r:") as outer:
+            for m in outer:
+                time_remaining(deadline)
+                need(len(members)<STREAM_MEMBERS_MAX and m.name not in members,
+                     "too many or duplicate OCI archive members")
+                # Reject extended metadata/longname/sparse tricks, not merely
+                # normalized paths. The trusted producer emits canonical names.
+                need(not m.pax_headers and not outer.pax_headers and m.sparse is None and
+                     m.offset == cursor and m.offset_data == m.offset+512 and m.size >= 0,
+                     "unexpected OCI tar metadata")
+                cursor = m.offset_data + ((m.size+511)//512)*512
+                need(cursor <= spec.bundle_bytes, "OCI tar entry extends past input")
+                if m.isdir():
+                    need(m.name in ("blobs","blobs/sha256") and m.size==0,
+                         "unexpected OCI directory")
+                else:
+                    need(m.type in (tarfile.REGTYPE,tarfile.AREGTYPE) and
+                         (m.name in ("oci-layout","index.json") or re.fullmatch(r"blobs/sha256/"+HASH,m.name)) and
+                         positive_int(m.size,STREAM_ARCHIVE_MAX), "unexpected OCI archive entry")
+                members[m.name] = m
+            # tarfile stops at a zero header; refuse hidden trailing payloads.
+            need(spec.bundle_bytes >= cursor+1024, "truncated OCI tar terminator")
+            with bundle.open("rb") as tail:
+                tail.seek(cursor)
+                while data := tail.read(1024**2):
+                    time_remaining(deadline)
+                    need(not any(data), "unexpected bytes after OCI tar terminator")
+
+            def member(name):
+                m = members.get(name)
+                need(m is not None and m.type in (tarfile.REGTYPE,tarfile.AREGTYPE), "required OCI blob missing")
+                return m
+            def read_small(name):
+                m = member(name)
+                need(m.size <= STREAM_JSON_MAX, "OCI JSON exceeds limit")
+                with outer.extractfile(m) as f:
+                    data = f.read(STREAM_JSON_MAX+1)
+                need(len(data)==m.size, "truncated OCI metadata")
+                return data
+            def descriptor(desc, allowed, platform=False):
+                need(isinstance(desc,dict) and isinstance(desc.get("digest"),str) and
+                     re.fullmatch(DIGEST,desc["digest"]) and positive_int(desc.get("size"),STREAM_ARCHIVE_MAX) and
+                     isinstance(desc.get("mediaType"),str) and desc["mediaType"] in allowed and not any(k in desc for k in ("urls","data","artifactType")),
+                     "invalid or unsupported OCI descriptor")
+                if platform:
+                    p = desc.get("platform")
+                    need(isinstance(p,dict) and p.get("architecture")=="amd64" and
+                         p.get("os")=="linux" and p.get("variant") in (None,"") and
+                         not p.get("os.version") and not p.get("os.features"), "unsupported OCI platform")
+                elif "platform" in desc:
+                    raise Refused("unexpected OCI blob platform")
+                name = "blobs/sha256/"+desc["digest"].split(":",1)[1]
+                m = member(name)
+                need(m.size == desc["size"], "OCI descriptor size mismatch")
+                h = hashlib.sha256(); count = 0
+                with outer.extractfile(m) as f:
+                    while data := f.read(1024**2):
+                        time_remaining(deadline)
+                        count += len(data); h.update(data)
+                need(count==m.size and "sha256:"+h.hexdigest()==desc["digest"], "OCI blob digest mismatch")
+                used.add(name)
+                return name
+            def document(desc, allowed, platform=False):
+                name = descriptor(desc,allowed,platform)
+                return strict_json(read_small(name))
+            def single(doc, media):
+                need(doc.get("schemaVersion")==2 and type(doc["schemaVersion"]) is int and
+                     doc.get("mediaType",media)==media and "artifactType" not in doc and "subject" not in doc and
+                     isinstance(doc.get("manifests"),list) and len(doc["manifests"])==1,
+                     "OCI index must contain exactly one verified image")
+                return doc["manifests"][0]
+            need(strict_json(read_small("oci-layout"))=={"imageLayoutVersion":"1.0.0"}, "unsupported OCI layout")
+            root_desc = single(strict_json(read_small("index.json")),OCI_INDEX)
+            need(isinstance(root_desc,dict) and root_desc.get("digest")==spec.manifest_digest,
+                 "OCI root manifest differs from the immutable registry digest")
+            root_doc = document(root_desc,IMAGE_MANIFESTS|{OCI_INDEX,DOCKER_INDEX},True)
+            manifest_type = root_desc["mediaType"]
+            if manifest_type in (OCI_INDEX,DOCKER_INDEX):
+                child = single(root_doc,manifest_type)
+                root_doc = document(child,IMAGE_MANIFESTS,True)
+                manifest_type = child["mediaType"]
+            need(root_doc.get("schemaVersion")==2 and type(root_doc["schemaVersion"]) is int and
+                 root_doc.get("mediaType",manifest_type)==manifest_type and
+                 "artifactType" not in root_doc and "subject" not in root_doc,
+                 "unsupported OCI image manifest")
+            layers = root_doc.get("layers")
+            need(isinstance(layers,list) and 0 < len(layers) <= STREAM_LAYERS_MAX,
+                 "unsupported OCI layer count")
+            config_desc = root_doc.get("config")
+            config_name = descriptor(config_desc,IMAGE_CONFIGS)
+            config_bytes = read_small(config_name)
+            config = strict_json(config_bytes)
+            rootfs,details = config.get("rootfs"),config.get("config")
+            need(config.get("architecture")=="amd64" and config.get("os")=="linux" and
+                 isinstance(rootfs,dict) and rootfs.get("type")=="layers" and isinstance(details,dict),
+                 "OCI config identity or platform mismatch")
+            diff_ids = rootfs.get("diff_ids")
+            need(isinstance(diff_ids,list) and len(diff_ids)==len(layers) and
+                 all(isinstance(d,str) and re.fullmatch(DIGEST,d) for d in diff_ids), "invalid OCI diffIDs")
+            labels = details.get("Labels")
+            need(isinstance(labels,dict) and labels.get("org.opencontainers.image.revision")==sha and
+                 labels.get("io.poker.tree")==tree and labels.get("io.poker.schema")==source_schema and
+                 [labels.get("io.poker.index"),labels.get("io.poker.sw")]==list(source_assets),
+                 "OCI image labels differ from independently verified source")
+            layer_files = []
+            layer_names_seen = set()
+            expanded = 0
+            for i,(desc,want) in enumerate(zip(layers,diff_ids)):
+                name = descriptor(desc,GZIP_LAYERS|RAW_LAYERS)
+                need(name not in layer_names_seen,"duplicate OCI layer descriptor")
+                layer_names_seen.add(name)
+                out = directory/f"layer-{i:03d}.tar"
+                h = hashlib.sha256()
+                with outer.extractfile(member(name)) as raw, out.open("xb") as f:
+                    source = gzip.GzipFile(fileobj=raw) if desc["mediaType"] in GZIP_LAYERS else raw
+                    try:
+                        while data := source.read(min(1024**2,STREAM_EXPANDED_MAX+1-expanded)):
+                            time_remaining(deadline)
+                            expanded += len(data)
+                            need(expanded<=STREAM_EXPANDED_MAX, "OCI expanded layer bytes exceed limit")
+                            h.update(data); f.write(data)
+                    finally:
+                        if source is not raw: source.close()
+                need(out.stat().st_size > 0 and "sha256:"+h.hexdigest()==want, "OCI uncompressed layer diffID mismatch")
+                layer_files.append(out)
+            need({name for name in members if name.startswith("blobs/sha256/")}==used,
+                 "unexpected unreferenced OCI blob")
+    except (tarfile.TarError, OSError, EOFError, ValueError, RecursionError, zlib.error):
+        raise Refused("invalid or unreadable OCI archive") from None
+
+    # Only *our* synthesized legacy Docker save layout reaches docker image
+    # load. Layer tar bytes are never extracted to the host filesystem.
+    time_remaining(deadline)
+    archive = directory/"docker-import.tar"
+    config_id = config_desc["digest"]
+    config_file = config_id.split(":",1)[1]+".json"
+    tag = "poker-cd-dev-import:"+uuid.uuid4().hex
+    layer_names = [f"layer-{i:03d}/layer.tar" for i in range(len(layer_files))]
+    def add(t,name,data):
+        info=tarfile.TarInfo(name); info.size=len(data); info.mode=0o600
+        t.addfile(info,io.BytesIO(data))
+    with archive.open("xb") as raw, tarfile.open(fileobj=raw,mode="w",format=tarfile.USTAR_FORMAT) as t:
+        add(t,config_file,config_bytes)
+        add(t,"manifest.json",json.dumps([{"Config":config_file,"RepoTags":[tag],"Layers":layer_names}],
+                                        separators=(",",":")).encode("utf-8"))
+        for name,path in zip(layer_names,layer_files):
+            time_remaining(deadline)
+            info=tarfile.TarInfo(name); info.size=path.stat().st_size; info.mode=0o600
+            with path.open("rb") as f: t.addfile(info,f)
+    time_remaining(deadline)
+    return PreparedStreamImage(config_id,tuple(diff_ids),source_schema,tuple(source_assets),archive,tag,sha,tree)
+
+
+def inspect_local_image(ref, deadline):
+    return json.loads(docker("--host",LOCAL_DOCKER,"image","inspect",ref,
+                             stdout=subprocess.PIPE,stdin=subprocess.DEVNULL,timeout=min(15,time_remaining(deadline))).stdout)[0]
+
+
+def verify_stream_image(image, prepared):
+    need(isinstance(image,dict) and isinstance(image.get("Config"),dict) and
+         isinstance(image["Config"].get("Labels"),dict) and isinstance(image.get("RootFS"),dict),
+         "loaded image inspect response invalid")
+    labels=image["Config"]["Labels"]
+    rootfs=image["RootFS"]
+    need(image.get("Id")==prepared.config_id and image.get("Architecture")=="amd64" and image.get("Os")=="linux" and
+         rootfs.get("Type")=="layers" and rootfs.get("Layers")==list(prepared.diff_ids) and
+         labels.get("org.opencontainers.image.revision")==prepared.sha and labels.get("io.poker.tree")==prepared.tree and
+         labels.get("io.poker.schema")==prepared.schema and
+         [labels.get("io.poker.index"),labels.get("io.poker.sw")] == list(prepared.assets),
+         "loaded image exact config ID, layers, platform or labels mismatch")
+    return prepared.config_id
+
+
+def load_stream_image(prepared, deadline):
+    # No fake RepoDigest and no mutable tag in the deployment. Re-use only an
+    # existing image whose exact config ID AND rootfs DiffIDs match the proof.
+    try:
+        return verify_stream_image(inspect_local_image(prepared.config_id,deadline),prepared)
+    except subprocess.CalledProcessError:
+        pass
+    # The randomly generated tag belongs only to this handler. Never replace
+    # an existing tag even on an improbable collision.
+    try:
+        inspect_local_image(prepared.tag,deadline)
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise Refused("temporary image tag unexpectedly exists")
+    docker("--host",LOCAL_DOCKER,"image","load","--input",str(prepared.archive),
+           stdout=subprocess.DEVNULL,stdin=subprocess.DEVNULL,timeout=min(STREAM_IMPORT_BUDGET,time_remaining(deadline)))
+    need(inspect_local_image(prepared.tag,deadline).get("Id")==prepared.config_id,
+         "temporary imported tag did not identify expected image")
+    return verify_stream_image(inspect_local_image(prepared.config_id,deadline),prepared)
+
+
+def stream_candidate(spec,sha,tree,root,cfg,deadline):
+    # No bytes or Docker imports are trusted until independent official
+    # provenance and the source tree/assets/CI have all been verified.
+    proof = artifact_proof(spec,sha,tree,deadline)
+    schema,assets = source_proof("dev",sha,tree,None,cfg["approved_schema_trees"],deadline=deadline)
+    stream_capacity(root,spec,deadline)
+    with tempfile.TemporaryDirectory(prefix="dev-stream-",dir=root) as td:
+        directory = pathlib.Path(td)
+        bundle = directory/"bundle.tar"
+        receive_bundle(spec,bundle,deadline)
+        prepared = prepare_stream_image(bundle,directory,spec,sha,tree,schema,assets,deadline)
+        current_head("dev",sha,tree,deadline=deadline)  # stale input must not import an image
+        image_id = load_stream_image(prepared,deadline)
+        proof.update(config_id=image_id,diff_ids=list(prepared.diff_ids))
+    return image_id,list(assets),schema,proof
 
 def release(phase, verb, sha, tree, registry_digest, root, cfg):
-    # Reserve five minutes in the 15-minute apply job for switch and rollback.
+    # One preflight deadline starts BEFORE metadata, transfer or import, and
+    # leaves five minutes in the 15-minute apply job for switch and rollback.
     switch_deadline = time.monotonic()+10*60
+    need((phase,verb) in {("dev","stage"),("dev","deploy-stream"),("dev","revert"),
+                         ("prod","promote"),("prod","revert")}, "invalid release phase or operation")
+    stream = valid_stream_spec(registry_digest) if verb == "deploy-stream" else None
+    if stream is not None:
+        registry_digest = stream.manifest_digest
     t = TARGETS[phase]
     pointer = root/(phase+"-current.json")
     pending = root/(phase+"-pending.json")
@@ -519,17 +1001,29 @@ def release(phase, verb, sha, tree, registry_digest, root, cfg):
         revert(t, d, cfg)
         pending.unlink()
         return
-    current_head(phase, sha, tree)  # Reject stale requests before pulling any image.
+    if stream is not None:
+        current_head(phase,sha,tree,deadline=switch_deadline)
+    else:
+        current_head(phase, sha, tree)  # Reject stale requests before pulling any image.
     staged = None
     if phase == "prod":
         staged = select_dev_verified(root, tree)
         registry_digest = staged["ref"].split("@")[1]
     ref = REPO+"@"+registry_digest
     need(shutil.disk_usage(root).free > 2 * 1024**3, "insufficient free disk; nothing pruned")
-    image_id, assets, image_schema = ensure_candidate(ref, tree, cfg["approved_schema_trees"], sha if phase == "dev" else None)
-    need(staged is None or image_id == staged["image"], "candidate image differs from verified live dev receipt")
-    need(source_proof(phase, sha, tree, assets, cfg["approved_schema_trees"]) == image_schema,
-         "image migration label differs from reviewed source")
+    artifact = None
+    runtime_ref = ref
+    if stream is not None:
+        image_id,assets,image_schema,artifact = stream_candidate(stream,sha,tree,root,cfg,switch_deadline)
+        # create by exact config ID, not an unverified mutable local tag. The
+        # registry manifest identity remains separately recorded as `ref`.
+        runtime_ref = image_id
+        current_head(phase,sha,tree,deadline=switch_deadline)
+    else:
+        image_id, assets, image_schema = ensure_candidate(ref, tree, cfg["approved_schema_trees"], sha if phase == "dev" else None)
+        need(staged is None or image_id == staged["image"], "candidate image differs from verified live dev receipt")
+        need(source_proof(phase, sha, tree, assets, cfg["approved_schema_trees"]) == image_schema,
+             "image migration label differs from reviewed source")
     a, db = inspect("container", t.app), inspect("container", t.db)
     validate(t, a, db)
     public = cfg["public"] if phase == "prod" else None
@@ -545,7 +1039,9 @@ def release(phase, verb, sha, tree, registry_digest, root, cfg):
              "live app or database differs from its last release receipt")
         if last["status"] == "verified" and (last["sha"], last["tree"]) == (sha,tree):
             need(a["Id"] == last["new"] and a["Image"] == image_id == last["image"] and
-                 db["Id"] == last["db"] and ref == last["ref"], "release identity drift; refusing to recreate")
+                 db["Id"] == last["db"] and ref == last["ref"] and
+                 runtime_ref == last.get("runtime_ref",last["ref"]) and a["Config"]["Image"] == runtime_ref,
+                 "release identity drift; refusing to recreate")
             wait_ready(t, a["Id"], assets, public, True)
             database_ready(t)
             return
@@ -562,10 +1058,14 @@ def release(phase, verb, sha, tree, registry_digest, root, cfg):
     token = phase+"-"+uuid.uuid4().hex
     d = root/token
     d.mkdir(mode=0o700)
-    config, extra = create_config(a, ref, token)
-    private_dump(t, d)
-    # Another commit may land while pulling/backing up. Never change the app for an obsolete request.
-    current_head(phase, sha, tree)
+    config, extra = create_config(a, runtime_ref, token)
+    if stream is not None:
+        private_dump(t,d,deadline=switch_deadline)
+        current_head(phase,sha,tree,deadline=switch_deadline)
+    else:
+        private_dump(t, d)
+        # Another commit may land while pulling/backing up. Never change the app for an obsolete request.
+        current_head(phase, sha, tree)
     latest, latest_db = inspect("container", t.app), inspect("container", t.db)
     validate(t, latest, latest_db)
     need(latest["Id"] == a["Id"] and latest_db["Id"] == db["Id"] and
@@ -577,6 +1077,8 @@ def release(phase, verb, sha, tree, registry_digest, root, cfg):
          "old":a["Id"],"old_image":a["Image"],"schema":image_schema,"old_schema":previous_schema,
          "db":db["Id"],"policy":policy(a),"rollback":oldname,
          "previous_assets":prev_assets,"status":"prepared"}
+    if stream is not None:
+        s.update(transport="artifact",runtime_ref=runtime_ref,artifact=artifact)
     write_json(d/"transaction.json", s)
     write_json(pending, {"directory": token, "intent": "deploy"})
     try:
@@ -591,7 +1093,7 @@ def release(phase, verb, sha, tree, registry_digest, root, cfg):
         current, current_db = inspect("container", t.app), inspect("container", t.db)
         validate(t, current, current_db)
         need(current["Id"] == new and current["Image"] == image_id and current_db["Id"] == db["Id"] and
-             current["Config"]["Env"] == a["Config"]["Env"] and current["Config"]["Image"] == ref,
+             current["Config"]["Env"] == a["Config"]["Env"] and current["Config"]["Image"] == runtime_ref,
              "post-deploy identity/config mismatch")
         database_ready(t)
         s.update(new=new, status="verified")
