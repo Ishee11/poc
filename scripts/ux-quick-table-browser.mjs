@@ -418,6 +418,7 @@ async function checkChangingConnection(t,total){
     // While an unrelated physical press is in progress, move the actual
     // offline warning trigger underneath the point. It must not be activated
     // by a synthesized click intended for another element.
+    await delay(450); // isolate pointer identity from the earlier quick-repeat window
     const neutralPoint=await point(t,'.session-active-roster-heading');await touchStart(t,neutralPoint);
     let restoreWarning;
     try{restoreWarning=await relocateControl(t,warningTrigger,neutralPoint);}
