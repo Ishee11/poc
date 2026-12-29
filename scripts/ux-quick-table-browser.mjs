@@ -369,7 +369,10 @@ try {
   // The trusted keyboard activation of a deliberately focused player remains
   // accessible after a canceled pointer gesture; the guard is pointer-only.
   await evalJS(device,`document.querySelector(${JSON.stringify(player(a))}).focus({preventScroll:true})`);
-  await cdp("Input.dispatchKeyEvent",{type:"rawKeyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13},device);
+  assert.equal(await evalJS(device,`document.activeElement===document.querySelector(${JSON.stringify(player(a))})`),true);
+  // Chromium needs the Enter keypress text for native button activation;
+  // rawKeyDown alone only dispatches keydown and never the trusted click.
+  await cdp("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13,text:"\r",unmodifiedText:"\r"},device);
   await cdp("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13},device);
   await waitVisible(device,".session-player-sheet","keyboard opens the intended player");
   assert.match(await evalJS(device,'document.querySelector(".session-player-sheet").textContent'),/Алексей/);
