@@ -68,9 +68,9 @@ import { deriveSyncUIStatus, SYNC_UI_STATUSES } from "../sync-status.js";
 import { shouldUseLocalFirstSessionWrites } from "../rollout.js";
 import {
   describeError,
-  currencySymbol,
   escapeHtml,
   formatDate,
+  formatChipRate,
   formatMoney,
   formatNumber,
   openModal,
@@ -642,10 +642,7 @@ export function renderSession() {
   const timeNote = document.getElementById("workspace-game-time-note");
   if (timeNote) timeNote.hidden = !(session.localStartPending || session.localFinishPending || session.startTimeUnverified || session.finishTimeUnverified);
   if (chipRate) {
-    chipRate.textContent = t("session.chipRateValue", {
-      currencySymbol: currencySymbol(session.currency),
-      chips: formatNumber(session.chipRate),
-    });
+    chipRate.textContent = formatChipRate(session.chipRate, session.currency);
   }
   if (bigBlind) bigBlind.textContent = formatNumber(session.bigBlind);
   if (buyIn) buyIn.textContent = formatNumber(session.totalBuyIn);
@@ -1463,12 +1460,12 @@ export function initSessionActions() {
 
     const rebuyPlayerId = button.getAttribute("data-session-rebuy-player");
     if (rebuyPlayerId) {
-      await withBusyButton(button, () => confirmPlayerRebuy(rebuyPlayerId));
+      await withDialogButton(button, () => confirmPlayerRebuy(rebuyPlayerId));
       return;
     }
     const cashOutPlayerId = button.getAttribute("data-session-cash-out-player");
     if (cashOutPlayerId) {
-      await withBusyButton(button, () => confirmPlayerCashOut(cashOutPlayerId));
+      await withDialogButton(button, () => confirmPlayerCashOut(cashOutPlayerId));
       return;
     }
     const sessionActionMode = button.getAttribute("data-session-action-mode");
@@ -1500,7 +1497,7 @@ export function initSessionActions() {
     switch (button.id) {
       case "session-undo-last-btn": { const operation=lastReversibleOperation(); if(operation) await withBusyButton(button,()=>confirmReverse(operation.id)); break; }
       case "session-add-player-btn":
-        await withBusyButton(button, () => confirmAddPlayer());
+        await withDialogButton(button, () => confirmAddPlayer());
         break;
       case "session-open-results-btn":
         await withBusyButton(button, () => openSessionResults(state.activeSessionId));
@@ -1625,6 +1622,19 @@ function isSessionMutationControl(button) {
 	]).has(button.id);
 }
 
+
+// Dialog preparation is not a write. Retain the single-open guard without a
+// loading spinner or disabling the focus-restoration target behind the modal.
+const dialogOpeners = new WeakSet();
+async function withDialogButton(button, action) {
+  if (button.disabled || dialogOpeners.has(button)) return;
+  dialogOpeners.add(button);
+  try {
+    await action();
+  } finally {
+    dialogOpeners.delete(button);
+  }
+}
 
 async function withBusyButton(button, action) {
   if (!button) {
@@ -1848,7 +1858,10 @@ async function confirmPlayerCashOut(playerId) {
         min: "1",
         max: String(maxChips),
         step: 1000,
-        presets:chipPresets(Number(defaultChips),Math.min(5000,maxChips),maxChips),
+        presets:chipPresets(Number(defaultChips),Math.min(5000,maxChips),maxChips).map(preset =>
+          Number(preset.value) === maxChips
+            ? {...preset, label:t("modal.cashOutMaximum", {chips:formatNumber(maxChips)})}
+            : preset),
         value: defaultChips,
         placeholder: t("session.chips"),
       },

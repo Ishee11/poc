@@ -7,6 +7,7 @@ import { state } from "../state.js";
 import {
   escapeHtml,
   formatDate,
+  formatChipRate,
   formatMoney,
   formatNumber,
   currencySymbol,
@@ -30,7 +31,7 @@ function describeLobby(status, at) {
   const el=document.getElementById("lobby-cache-status");if(!el)return;
   el.hidden=false;el.replaceChildren();
   const key=status==="fresh"?"sync.viewFresh":status==="cached"?"sync.viewCached":status==="loading"?"sync.viewLoading":"sync.viewUnavailable";
-  el.append(document.createTextNode(t(key,{time:at?new Date(at).toLocaleString():"—"})));
+  el.append(document.createTextNode(t(key,{time:at?formatDate(at):"—"})));
   if(status==="cached"||status==="unavailable"){
     const button=document.createElement("button");button.type="button";button.className="secondary";button.textContent=t("sync.viewRetry");button.onclick=()=>void loadSessions();el.append(" ",button);
   }
@@ -256,10 +257,7 @@ function renderLatestActiveSession(session) {
 
   const chipsOnTable = (Number(session.total_buy_in) || 0) - (Number(session.total_cash_out) || 0);
   date.textContent = formatLobbyLatestDateTime(playedStartAt(session)) + (session.local_time_unverified ? " · " + t("session.gameTimeUnverifiedShort") : "");
-  chipRate.textContent = t("session.chipRateValue", {
-    currencySymbol: currencySymbol(session.currency),
-    chips: formatNumber(session.chip_rate),
-  });
+  chipRate.textContent = formatChipRate(session.chip_rate, session.currency);
   bigBlind.textContent = formatNumber(session.big_blind);
   chips.textContent = formatNumber(chipsOnTable);
 }

@@ -19,6 +19,18 @@ export function formatMoney(value, currency) {
   return `${formatNumber(value)} ${currencySymbol(currency)}`;
 }
 
+export function formatChipRate(rate, currency) {
+  const language = getLanguage();
+  const amount = Number(rate);
+  const plural = new Intl.PluralRules(language).select(amount);
+  const unit = t(`common.chipCount.${plural}`);
+  return t("session.chipRateValue", {
+    currencySymbol: currencySymbol(currency),
+    chips: formatNumber(rate),
+    unit,
+  });
+}
+
 export function currencySymbol(currency) {
   switch (String(currency || "RUB").toUpperCase()) {
     case "USD":
@@ -545,7 +557,11 @@ export function openModal({
       root.dataset.submitting = "true";
       const confirmButton = root.querySelector("#modal-confirm-btn");
       const cancelButton = root.querySelector("#modal-cancel-btn");
-      if (confirmButton) confirmButton.disabled = true;
+      if (confirmButton) {
+        confirmButton.disabled = true;
+        confirmButton.dataset.loading = "true";
+        confirmButton.setAttribute("aria-busy", "true");
+      }
       if (cancelButton) cancelButton.disabled = true;
       try {
         const accepted = await onConfirm(values);
@@ -564,7 +580,11 @@ export function openModal({
       errorEl.scrollIntoView({ block: "nearest" });
       submitting = false;
       delete root.dataset.submitting;
-      if (confirmButton) confirmButton.disabled = false;
+      if (confirmButton) {
+        confirmButton.disabled = false;
+        delete confirmButton.dataset.loading;
+        confirmButton.removeAttribute("aria-busy");
+      }
       if (cancelButton) cancelButton.disabled = false;
     });
   });

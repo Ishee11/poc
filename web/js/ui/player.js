@@ -171,7 +171,7 @@ export function renderPlayersOverview() {
 function indicateView(id,status,at,retry) {
   const el=document.getElementById(id);if(!el)return;
   const key=status==="fresh"?"sync.viewFresh":status==="cached"?"sync.viewCached":status==="loading"?"sync.viewLoading":"sync.viewUnavailable";
-  el.hidden=false;el.replaceChildren(document.createTextNode(t(key,{time:at?new Date(at).toLocaleString():"—"})));
+  el.hidden=false;el.replaceChildren(document.createTextNode(t(key,{time:at?formatDate(at):"—"})));
   if(retry&&(status==="cached"||status==="unavailable")){
     const button=document.createElement("button");button.type="button";button.className="secondary";button.textContent=t("sync.viewRetry");button.onclick=retry;el.append(" ",button);
   }
