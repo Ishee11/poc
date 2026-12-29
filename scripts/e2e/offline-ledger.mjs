@@ -1,6 +1,7 @@
 // Optional offline-first browser regression. Launch via run-offline-ledger.sh.
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import {assertConflictVisualProbe} from '../test-support/conflict-visual.mjs';
 const dir = process.argv[2];
 const port = (await fs.readFile(dir + '/mock-port', 'utf8')).trim();
 const cdp = (await fs.readFile(dir + '/chrome-test/DevToolsActivePort', 'utf8')).split('\n')[0];
@@ -345,9 +346,15 @@ try {
   await stateIs("s.sessionBlockedCount===1");
   const button = '#session-sync-status-action[data-sync-action="review"]';
   await until('!!document.querySelector('+JSON.stringify(button)+') && !document.querySelector('+JSON.stringify(button)+').hidden');
+  await until(`document.querySelector("#session-conflict-comparison")?.hidden===false && document.querySelector("#session-conflict-local-chips")?.textContent.trim()==="0" && document.querySelector("#session-conflict-server-chips")?.textContent.trim()==="100"`);
   await click(button);
   const review = "Array.from(document.querySelectorAll('#poker-conflict-review[open] button')).find(b => /Отменить мою попытку завершения|Discard my finish attempt/.test(b.textContent))";
   await until('Boolean(' + review + ')');
+  // The actual 409 must show local 0, confirmed server 100 and retain
+  // technical evidence. Geometry checks across narrow and wide screens
+  // run before explicit archive; no extra write is performed.
+  await assertConflictVisualProbe(ev, call);
+  console.log('PASS conflict 409: exact local/server values, contrast, controls, no overlap (390/375/1440).');
   // Waiting for explicit user action is essential; do not silently discard the conflicting finish.
   assert.equal((await getState()).status, 'finished');
   const beforeReview = await statsNow();
