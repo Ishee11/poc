@@ -69,6 +69,7 @@ test("routine table replay does not add volatile status rows; failures remain vi
     outboxSessionStatuses:[{sessionId:"current",pendingCount:1,blockedCount:0,frozen:false,nextAttemptAt:null}]};
   assert.equal(quietActiveTableSync(base,conditions),true);
   assert.equal(quietActiveTableSync({...base,sessionRefreshStatus:"pending"},conditions),true);
+  assert.equal(quietActiveTableSync({...base,outboxSessionStatuses:[{sessionId:"current",pendingCount:2}]},conditions),true);
   for(const flags of [{online:false},{scopeUsable:false},{grantExpiring:true},{onSessionScreen:false}]){
     assert.equal(quietActiveTableSync(base,{...conditions,...flags}),false,JSON.stringify(flags));
   }
@@ -77,6 +78,7 @@ test("routine table replay does not add volatile status rows; failures remain vi
     {session:{status:"active",localStartPending:true}},{session:{status:"finished"}},
     {outboxSessionStatuses:[{frozen:true}]},{outboxSessionStatuses:[{blockedCount:1}]},
     {outboxSessionStatuses:[{sessionId:"other",pendingCount:1234}]},
+    {outboxSessionStatuses:[{sessionId:"current",pendingCount:4831}]},
     {outboxSessionStatuses:[{pendingCount:1,nextAttemptAt:new Date(now+1000).toISOString()}]}]){
     assert.equal(quietActiveTableSync({...base,...change},conditions),false,JSON.stringify(change));
   }

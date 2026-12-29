@@ -72,5 +72,8 @@ export function quietActiveTableSync(state, {
   const queue=state.outboxSessionStatuses;
   if(!Array.isArray(queue)||queue.some(row=>row.frozen||row.blockedCount||row.nextAttemptAt||
     (row.sessionId!==state.activeSessionId&&row.pendingCount>0)))return false;
-  return true;
+  // A larger backlog is meaningful even if the last connection was good.
+  // One ordinary purchase or a single explicit pair can stay quiet.
+  const currentPending=queue.filter(row=>row.sessionId===state.activeSessionId).reduce((sum,row)=>sum+(Number(row.pendingCount)||0),0);
+  return currentPending<=2;
 }
