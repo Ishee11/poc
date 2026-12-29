@@ -25,11 +25,13 @@ const nextTime=()=>new Date(epoch+(++eventCount)*1000).toISOString();
 const ops=roster.map((p,i)=>({id:"initial-"+i,type:"buy_in",player_id:p.player_id,chips:openingAmount,created_at:nextTime()})).reverse();
 const seen=new Map(), committed=[], attempts=[], fixtureErrors=[], adminAttempts=[];
 function resetFixture(count,accountRole="user"){
-  roster=catalog.slice(0,count);role=accountRole;deleted=false;finished=false;finishedAt=null;mayMutate=true;
+  roster=catalog.slice(0,count);role=accountRole;deleted=false;finished=false;finishedAt=null;mayMutate=true;releaseLedger();
   ops.splice(0,ops.length,...roster.map((p,i)=>({id:"initial-"+i,type:"buy_in",player_id:p.player_id,chips:openingAmount,created_at:nextTime()})).reverse());
   seen.clear();committed.length=0;attempts.length=0;adminAttempts.length=0;
 }
-let holdNextBuyAck=null;
+let holdNextBuyAck=null, ledgerMode="normal";
+const heldLedgerResponses=new Set();
+function releaseLedger(){for(const release of heldLedgerResponses)release();heldLedgerResponses.clear();ledgerMode="normal";}
 const streams=new Set();
 function rows(){
   const reversed=new Set(ops.filter(o=>o.type==="reversal").map(o=>o.reference_id));
@@ -122,7 +124,11 @@ const server=createServer(async(req,res)=>{
     req.on("close",()=>streams.delete(res));return;
   }
   if(path==="/push/config") return json({enabled:false});
-  if(path==="/sessions/ledger") return deleted?json({error:"session_not_found"},404):json({session:session(),players:rows(),operations:ops});
+  if(path==="/sessions/ledger"){
+    if(ledgerMode==="hold")await new Promise(resolve=>heldLedgerResponses.add(resolve));
+    if(ledgerMode==="fail")return json({error:"temporarily_unavailable"},503);
+    return deleted?json({error:"session_not_found"},404):json({session:session(),players:rows(),operations:ops});
+  }
   if(path==="/sessions") return u.searchParams.has("session_id")?(deleted?json({error:"session_not_found"},404):json(session())):json(deleted?[]:[session()]);
   if(path==="/sessions/players") return json(rows());
   if(path==="/sessions/operations") return json(ops);
@@ -340,6 +346,85 @@ async function observeDurableBatch(t){
 async function readBatch(t){
   return evalJS(t,`(()=>{const probe=window.__quickQaTransactions;const result=probe.committed;probe.restore();return result})()`);
 }
+const rowGeometry=t=>evalJS(t,`(async()=>{
+    await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
+    const nodes=[...document.querySelectorAll('#players-wrap .player-row')];
+    return {rows:nodes.map(e=>{
+      const r=e.getBoundingClientRect(),css=getComputedStyle(e).transform,m=css==="none"?new DOMMatrix():new DOMMatrix(css);
+      // Existing .clickable-row:hover animates solely its own -1px Y offset.
+      // Assert this exact bound and remove ONLY it; a parent's status-driven
+      // displacement remains fully in the measured document coordinates.
+      if(m.a!==1||m.b!==0||m.c!==0||m.d!==1||m.e!==0||m.f>0||m.f < -1.0001)throw Error("Unexpected row transform "+css);
+      const layoutUnit=n=>Math.round(n*64)/64; // Chromium layout precision
+      return [layoutUnit(r.x),layoutUnit(r.y+scrollY-m.f),layoutUnit(r.width),layoutUnit(r.height)];
+    }),sync:[...document.querySelectorAll('#global-sync-bar,#session-sync-status,#session-sync-status-detail')].map(e=>[e.id,e.hidden,Math.round(e.getBoundingClientRect().height)])};
+  })()`);
+const warningTrigger="#session-sync-summary-btn",warningDialog="#session-connection-dialog";
+async function openConnectionStatus(t){
+  await waitVisible(t,warningTrigger,"actionable connection summary");await assertTargets(t,[warningTrigger]);
+  await tap(t,warningTrigger);await waitVisible(t,warningDialog,"connection detail dialog");
+  assert.ok(await visible(t,"#global-sync-bar")||await visible(t,"#session-sync-status"),"warning summary must reveal meaningful status details");
+}
+async function closeConnectionStatus(t){
+  await pressKey(t,"Escape");await until(t,`!${testVisible(warningDialog)}`,"connection detail closed");
+  await delay(350);
+}
+async function checkChangingConnection(t,total){
+  // Simulate ordinary clean→pending→offline→reconciled on the same live
+  // table. The user must never find that a different player moved underneath
+  // an already chosen on-screen target when status changes.
+  const xy=await point(t,quick(a)),initial=await rowGeometry(t);
+  let releaseAck;holdNextBuyAck=new Promise(resolve=>releaseAck=resolve);
+  try{
+    await touch(t,xy);
+    await stateIs(t,`s.session?.totalChips===${total+nominal}&&s.sessionPendingCount===1`,"durable pending entry before connection loss");
+    const deadline=Date.now()+5000;while(holdNextBuyAck&&Date.now()<deadline)await delay(20);
+    assert.equal(holdNextBuyAck,null,"synthetic server held the first acknowledgement");
+    assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"clean-to-pending changes row positions");
+    await setOffline(t,true);await waitVisible(t,warningTrigger,"offline warning slot remains visible");
+    const offline=await rowGeometry(t);
+    assert.deepEqual(offline.rows,initial.rows,"pending-to-offline shifts players: "+JSON.stringify([initial,offline]));
+    await openConnectionStatus(t);
+    const warning=await evalJS(t,`document.querySelector(${JSON.stringify(warningDialog)}).innerText`);
+    assert.match(warning,/офлайн|нет сети|без сети|offline/i,"actual offline condition explained");
+    assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"connection details overlap/shift the underlying table");
+    await closeConnectionStatus(t);
+  }finally{releaseAck();holdNextBuyAck=null;}
+  await setOffline(t,false);await evalJS(t,'window.dispatchEvent(new Event("online"))');
+  await waitClean(t,1,total+nominal);await until(t,`!${testVisible(warningTrigger)}`,"verified recovered status quiet");
+  assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"offline-to-online reconciliation moves players");
+  // Real coherent ledger GET fails without changing stored gameplay data.
+  ledgerMode="fail";
+  try{
+    await refresh(t);await stateIs(t,'s.sessionRefreshStatus==="failed"',"actual coherent read failure");
+    await waitVisible(t,warningTrigger,"read failure warning discoverable");
+    assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"read failure warning moves player targets");
+    await openConnectionStatus(t);await closeConnectionStatus(t);
+  }finally{releaseLedger();}
+  await refresh(t);await stateIs(t,'s.sessionRefreshStatus==="fresh"&&s.sessionDataSource==="server"',"read recovered");
+  await until(t,`!${testVisible(warningTrigger)}`,"clean recovered warning summary disappears");
+  assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"read recovery moves player targets");
+  // Simulate elapsed >45s in a disposable browser clock, NOT by setting
+  // application state. Withhold future canonical reads and deliver a real
+  // SSE heartbeat to exercise the production freshness renderer. There are
+  // no new operations or invented permissions.
+  ledgerMode="hold";
+  try{
+    await evalJS(t,'window.__qaRealNow=Date.now;Date.now=()=>window.__qaRealNow()+46000');
+    assert.ok(streams.size>0,"fixture must establish the real table EventSource");
+    for(const stream of streams)stream.write('event: heartbeat\ndata: {}\n\n');
+    await stateIs(t,'Date.now()-Date.parse(s.sessionLastConfirmedAt)>45000&&s.sessionRefreshStatus!=="failed"&&s.apiReachable===true',"verified server view has aged past 45 seconds");
+    await waitVisible(t,warningTrigger,"stale-but-connected status must be discoverable");
+    assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"45s stale status moves player targets");
+    await openConnectionStatus(t);await closeConnectionStatus(t);
+  }finally{await evalJS(t,'Date.now=window.__qaRealNow;delete window.__qaRealNow');releaseLedger();}
+  await refresh(t);await stateIs(t,'s.sessionRefreshStatus==="fresh"&&s.sessionDataSource==="server"',"fresh table after clock fixture restored");
+  await until(t,`!${testVisible(warningTrigger)}`,"stale warning clears only on verified recovery");
+  assert.deepEqual((await rowGeometry(t)).rows,initial.rows,"recovery after stale status moves player targets");
+  assert.equal(committed.length,1,"only one intended buy-in across all connection transitions");
+  assert.equal((await journal(t)).length,0,"no duplicate or stranded commands after recovery");
+  console.log("PASS stable row layout while online-pending, offline-pending, ledger read error, and stale >45s; all warnings reachable and one exact buy-in");
+}
 // The screenshot complaint concerned the always-visible clutter, not loss of
 // capabilities. Re-enter fresh 0/1/12-player tables through the actual PWA
 // session route, with isolated storage per scenario and admin privileges only
@@ -431,10 +516,11 @@ async function compactTableScenario(count,width,height){
     await noMutationSince(t,0,0);await closeDialog(t);await noMutationSince(t,0,0);
     assert.equal(await visible(t,deleteAction),false,"closing confirmation does not reopen clutter");
     assert.equal(await evalJS(t,`document.activeElement===document.querySelector(${JSON.stringify(menuTrigger)})`),true,"restore focus to visible menu trigger");
+    if(count===12&&width===390)await checkChangingConnection(t,total);
     if(count===1&&width===390){
       // On a cached, verified table, common actions remain available offline;
       // destructive administrative deletion may not be queued or executed.
-      await setOffline(t,true);await waitVisible(t,"#global-sync-bar");
+      await setOffline(t,true);await openConnectionStatus(t);await closeConnectionStatus(t);
       await openTableMenu(t);
       for(const action of [nominalAction,addAction])await waitVisible(t,action);
       if(await visible(t,deleteAction)&&!await evalJS(t,`document.querySelector(${JSON.stringify(deleteAction)}).disabled`)){
@@ -598,20 +684,7 @@ try {
   // UI movement between the physical touches. Geometry must stay stable even
   // when the local pending projection and verified server view alternate.
   const xy=await point(device,quick(a));
-  const geometry=()=>evalJS(device,`(async()=>{
-    await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
-    const nodes=[...document.querySelectorAll('#players-wrap .player-row')];
-    return {rows:nodes.map(e=>{
-      const r=e.getBoundingClientRect(),css=getComputedStyle(e).transform,m=css==="none"?new DOMMatrix():new DOMMatrix(css);
-      // Existing .clickable-row:hover animates solely its own -1px Y offset.
-      // Assert this exact bound and remove ONLY it; a parent's status-driven
-      // displacement remains fully in the measured document coordinates.
-      if(m.a!==1||m.b!==0||m.c!==0||m.d!==1||m.e!==0||m.f>0||m.f < -1.0001)throw Error("Unexpected row transform "+css);
-      const layoutUnit=n=>Math.round(n*64)/64; // Chromium layout precision
-      return [layoutUnit(r.x),layoutUnit(r.y+scrollY-m.f),layoutUnit(r.width),layoutUnit(r.height)];
-    }),sync:[...document.querySelectorAll('#global-sync-bar,#session-sync-status,#session-sync-status-detail')].map(e=>[e.id,e.hidden,Math.round(e.getBoundingClientRect().height)])};
-  })()`);
-  const beforeAck=await geometry();let releaseAck;
+  const beforeAck=await rowGeometry(device);let releaseAck;
   holdNextBuyAck=new Promise(resolve=>releaseAck=resolve);
   let pendingGeometry;
   try{
@@ -620,11 +693,11 @@ try {
     const deadline=Date.now()+5000;while(holdNextBuyAck&&Date.now()<deadline)await delay(20);
     assert.equal(holdNextBuyAck,null,"synthetic server received the one buy-in and held its response");
     assert.equal(committed.length,1);
-    pendingGeometry=await geometry();
+    pendingGeometry=await rowGeometry(device);
   }finally{releaseAck();holdNextBuyAck=null;}
   await waitClean(device,1,baseline+nominal);
   await until(device,'document.querySelector("#global-sync-bar").hidden',"healthy reconciled table");
-  const afterAck=await geometry();
+  const afterAck=await rowGeometry(device);
   assert.deepEqual(pendingGeometry.rows,beforeAck.rows,"ordinary pending entry shifts player hit targets: "+JSON.stringify([beforeAck,pendingGeometry]));
   assert.deepEqual(afterAck.rows,beforeAck.rows,"acknowledgement shifts player hit targets: "+JSON.stringify([beforeAck,afterAck]));
   await delay(450);
@@ -705,7 +778,7 @@ try {
   // Explicit double: queue offline. Verify exact session/account/player/nominal
   // and observe a single durable commit containing both *distinct* IDs.
   await setOffline(device,true);
-  await waitVisible(device,"#global-sync-bar","offline warning is not suppressed");
+  await openConnectionStatus(device);await closeConnectionStatus(device);
   await openSheet(device,c);
   await assertTargets(device,['.session-player-sheet button']);
   await observeDurableBatch(device);
@@ -884,6 +957,7 @@ try {
       await Promise.race([exited, delay(1000)]);
     }
   } finally {
+    releaseLedger();
     server.closeAllConnections();
     server.close();
     await rm(profile,{recursive:true,force:true,maxRetries:8,retryDelay:200});
