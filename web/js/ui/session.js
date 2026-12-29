@@ -68,7 +68,7 @@ import {
 } from "../session-projection.js";
 import { state } from "../state.js";
 import {readBuyInNominal,saveBuyInNominal,readLastSessionIntent,saveLastSessionIntent,noteSessionIntentAck,
-  resolveSessionIntentOperation,noteSessionIntentUndone,lastIntentReceiptRemaining,quickBuyGuard,quickBuyKey,QUICK_BUY_FEEDBACK_MS,
+  resolveSessionIntentOperation,noteSessionIntentUndone,quickBuyGuard,quickBuyKey,QUICK_BUY_FEEDBACK_MS,
   makePointerIntentGate,makeSpatialQuickIntentGuard} from "../session-workflow.js";
 import { deriveSyncUIStatus, SYNC_UI_STATUSES, quietActiveTableSync } from "../sync-status.js";
 import { shouldUseLocalFirstSessionWrites } from "../rollout.js";
@@ -721,7 +721,6 @@ export function renderSession() {
   const moneyPanel = document.getElementById("session-money-panel");
   const status = document.getElementById("workspace-status");
   const finishButton = document.getElementById("finish-session-btn");
-  const finishHint = document.getElementById("finish-session-hint");
   const resultsButton = document.getElementById("session-open-results-btn");
   const playerActionsHint = document.getElementById("session-player-actions-hint");
   const playerActionSwitch = document.querySelector(".session-action-switch");
@@ -791,12 +790,6 @@ export function renderSession() {
   });
   if (finishButton) finishButton.disabled = !isActive || !canMutate;
   if (finishActions) finishActions.hidden = !isActive || !canMutate;
-  if (finishHint) {
-    // The remaining chips are already visible. Explain any blocker only
-    // when the user explicitly opens the finish review.
-    finishHint.hidden = true;
-    finishHint.textContent = "";
-  }
   if (playerActionsHint) playerActionsHint.hidden = !isActive || !canMutate;
   if (playerActionSwitch) playerActionSwitch.hidden = true;
   renderTableWorkflowControls(isActive&&canMutate);
@@ -926,65 +919,11 @@ function currentLastIntent() {
     noteSessionIntentAck(scope,sessionId,intent.entries[0].requestId,operation.id);
   return {intent,operation};
 }
-let pendingUndoKey="",pendingUndoSafe=false;
-function pendingUndoEligibility(operation){
-  const scope=accountScope(),sessionId=state.activeSessionId;
-  if(!operation||operation.sync_status!=="pending")return !!operation;
-  const key=JSON.stringify([scope,sessionId,operation.id,state.sessionLocalRevision,state.sessionReplayStatus,state.sessionPendingCount,state.sessionBlockedCount]);
-  if(key!==pendingUndoKey){
-    pendingUndoKey=key;pendingUndoSafe=false;
-    if(currentScopeUsable()&&state.localRuntimeStatus==="available"){
-      void scopedClient(scope).readReverseTargetContext(sessionId).then(context=>{
-        if(pendingUndoKey!==key||scope!==accountScope()||sessionId!==state.activeSessionId)return;
-        pendingUndoSafe=classifyReverseTarget(context.snapshot,context.commands,operation.id).kind===REVERSE_TARGET_KINDS.PENDING_UNSENT;
-        renderLastSessionIntent();
-      }).catch(()=>{});
-    }
-  }
-  return pendingUndoSafe;
-}
-let receiptExpiryTimer=null;
-function renderLastSessionIntent(){
-  clearTimeout(receiptExpiryTimer);
-  const block=document.getElementById("session-last-record"),text=document.getElementById("session-last-record-text"),
-    undo=document.getElementById("session-undo-last-btn");
-  const mutable=state.session?.status==="active"&&canMutateCurrentSession();
-  const {intent,operation}=currentLastIntent();
-  const remaining=lastIntentReceiptRemaining(intent);
-  const receiptKey=intent?.entries[0]?.requestId||"";
-  // Never remove a visible target while a physical gesture is resolving or
-  // a keyboard user is focused on it. The journal always retains Undo.
-  const held=Boolean(block&&!block.hidden&&block.dataset.intentRequestId===receiptKey&&
-    (document.body.dataset.tableGestureHold==="true"||
-      (block.contains(document.activeElement)&&document.activeElement?.matches(":focus-visible"))));
-  const visible=Boolean(mutable&&intent&&!intent.undone&&(remaining>0||held));
-  const canUndo=visible&&pendingUndoEligibility(operation);
-  if(block){
-    block.hidden=!visible;
-    block.dataset.intentRequestId=visible?receiptKey:"";
-    block.dataset.intentCount=visible?String(intent.entries.length):"0";
-  }
-  if(text){
-    const summary=!visible?"":intent.entries.length===2?
-      t("session.lastRecordPackage",{name:findPlayerName(intent.playerId),count:2,amount:formatNumber(intent.amount)}):
-      `${operationLabel(intent.kind)} · ${findPlayerName(intent.playerId)} · ${formatNumber(intent.amount)}`;
-    if(text.textContent!==summary)text.textContent=summary;
-  }
-  if(undo){
-    undo.hidden=!canUndo;
-    undo.disabled=!canUndo;
-    undo.dataset.requestId=canUndo&&intent.entries.length===1?receiptKey:"";
-    undo.title=canUndo&&operation?`${operationLabel(operation.type)} · ${findPlayerName(operation.player_id)} · ${formatNumber(operation.chips)}`:"";
-  }
-  if(visible)receiptExpiryTimer=setTimeout(renderLastSessionIntent,remaining>0?remaining+25:250);
-}
-
 export function renderOperations(){
   const wrap=document.getElementById("operations-wrap"),count=document.getElementById("session-operations-count");if(!wrap||!count)return;
   const token=historyKey();if(historyToken!==token){resetHistoryView();historyToken=token;}
   if(historyPage&&!historyEligible()){historyPage=null;historyError="session.historyUnavailable";}
   const recent=state.operations,display=historyPage?.operations||recent,ids=new Set(recent.map(op=>op.id));
-  renderLastSessionIntent();
   const finished=state.session?.status==="finished",pendingFinish=Boolean(state.session?.localFinishPending);
   count.textContent=historyPage?`${historyPage.total}`:recent.length>=recentLedgerOperations?`${recent.length}+`:String(recent.length);
   const reversedTargets=new Set(display.filter(o=>o.type==="reversal"&&o.reference_id).map(o=>o.reference_id));
@@ -1746,15 +1685,11 @@ export function initSessionActions() {
   more?.addEventListener("focusout",event=>{
     if(more.open&&event.relatedTarget&&!more.contains(event.relatedTarget))closeMore();
   });
-  window.addEventListener("poker-screen-change",()=>{
-    closeMore();
-    if(document.body.dataset.screen==="session")renderLastSessionIntent();
-    else clearTimeout(receiptExpiryTimer);
-  });
+  window.addEventListener("poker-screen-change",()=>closeMore());
   window.addEventListener("storage",event=>{
     if(event.key?.startsWith("poker-workflow-v1:")&&document.body.dataset.screen==="session"&&state.session){
       renderTableWorkflowControls(state.session.status==="active"&&canMutateCurrentSession());
-      renderPlayers();renderLastSessionIntent();
+      renderPlayers();
     }
   });
   for(const archiveId of ["historical-transfers", "session-historical-transfers"]) {
@@ -1867,25 +1802,6 @@ export function initSessionActions() {
       case "session-buy-in-default-btn":
         await withDialogButton(button,configureBuyInNominal);
         break;
-      case "session-undo-last-btn": {
-        const {intent,operation}=currentLastIntent();
-        if(pendingUndoEligibility(operation)&&intent?.entries[0].requestId===button.dataset.requestId){
-          await withBusyButton(button,async()=>{
-            if(operation.sync_status==="pending"){
-              const scope=accountScope(),sessionId=state.activeSessionId;
-              try {
-                const context=await scopedClient(scope).readReverseTargetContext(sessionId);
-                if(scope!==accountScope()||sessionId!==state.activeSessionId||
-                  classifyReverseTarget(context.snapshot,context.commands,operation.id).kind!==REVERSE_TARGET_KINDS.PENDING_UNSENT){
-                  renderLastSessionIntent();showNotice(t("notice.reverseWaitingForSync"),"info");return;
-                }
-              }catch{showNotice(t("error.reverseUnavailable"),"info");return;}
-            }
-            await confirmReverse(operation.id);
-          });
-        }else renderLastSessionIntent();
-        break;
-      }
       case "session-add-player-btn":
         await withDialogButton(button, () => confirmAddPlayer());
         break;
@@ -1998,7 +1914,6 @@ function isSessionMutationControl(button) {
 	return new Set([
 		"session-add-player-btn",
         "session-buy-in-default-btn",
-        "session-undo-last-btn",
 		"finish-session-btn",
 		"open-expense-form-btn",
 		"add-expense-btn",
@@ -2199,20 +2114,12 @@ async function quickBuy(playerId,amount,count=1,pointerEvent=null){
       await commitLocalSessionCommand(requestId,{kind:"buy_in",sessionId:target.sessionId,playerId,chips:amount,requestId,requireInGame:true});
     }
     accepted=true;
-    if(target.inContext()){
-      const record=readLastSessionIntent(target.scope,target.sessionId);
-      const banner=document.getElementById("session-last-record");
-      if(!record||record.entries.length!==count||record.entries[0].requestId!==requestId||
-        !banner||banner.hidden||!banner.getClientRects().length||
-        banner.dataset.intentRequestId!==requestId||Number(banner.dataset.intentCount)!==count)
-        showNotice(t("session.quickBuySaved"),"success");
-    }
   }catch(error){
     console.error("Quick buy-in commit failed:",error);
     if(target.inContext())showNotice(t("session.quickBuyFailed"),"error");
   }finally{
     release(accepted);
-    renderPlayers();renderLastSessionIntent();
+    renderPlayers();
     if(accepted)setTimeout(()=>{if(target.inContext())renderPlayers();},QUICK_BUY_FEEDBACK_MS+20);
   }
 }
@@ -2754,7 +2661,6 @@ async function confirmReverse(operationId) {
     }
     noteSessionIntentUndone(scope,sessionId,operation);
     await refreshSessionData({ ledger: true, confirmedOperationID: res.body?.operation_id });
-    renderLastSessionIntent();
     showNotice(t("notice.operationReversed"), "success");
     return;
   }
@@ -2834,7 +2740,7 @@ async function confirmReverse(operationId) {
       sessionId,
       targetOperationId: operationId,
     });
-    noteSessionIntentUndone(scope,sessionId,operation);renderLastSessionIntent();
+    noteSessionIntentUndone(scope,sessionId,operation);
     showNotice(t("notice.operationReversed"), "success");
   } catch (error) {
     console.error("Local reverse commit failed:", error);

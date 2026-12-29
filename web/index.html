@@ -9,7 +9,7 @@
         <meta name="theme-color" content="#0b1117" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="poker-local-first-session-writes" content="true" />
-        <meta name="poker-shell-version" content="v30-2026-12-29-quiet-live-table" />
+        <meta name="poker-shell-version" content="v31-journal-only" />
         <meta
             name="apple-mobile-web-app-status-bar-style"
             content="black-translucent"
@@ -1396,13 +1396,6 @@
                         </div>
                         <div id="players-wrap"></div>
                     </details>
-                    <section id="session-last-record" class="session-last-record" hidden>
-                        <div class="session-last-record-copy">
-                            <p id="session-last-record-text" role="status" aria-live="polite"></p>
-                        </div>
-                        <button type="button" id="session-undo-last-btn" class="secondary session-undo-last-btn" hidden
-                            data-i18n="session.undoRecord">Undo</button>
-                    </section>
                     <button id="session-conflict-retry" type="button" class="secondary" data-sync-action="retry" data-i18n="sync.retry" hidden>Retry synchronization</button>
                     <div id="session-finished-preview" aria-label="Game calculation" data-i18n-aria-label="settlement.title" hidden></div>
                     <details class="panel panel-disclosure" id="session-historical-transfers" hidden>
@@ -1447,11 +1440,6 @@
                         >
                             Review and finish…
                         </button>
-                        <div
-                            id="finish-session-hint"
-                            class="finish-hint" role="status" aria-live="polite"
-                            hidden
-                        ></div>
                     </div>
 
                     <details

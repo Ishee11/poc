@@ -594,14 +594,9 @@ async function compactTableScenario(count,width,height){
       await noMutationSince(t,0,0);
       await setOffline(t,false);await evalJS(t,'window.dispatchEvent(new Event("online"))');
       await until(t,'document.querySelector("#global-sync-bar").hidden',"reconnected quiet table");
-      await tap(t,quick(a));await waitClean(t,1,total+nominal);await waitVisible(t,"#session-last-record");
-      await waitVisible(t,"#session-undo-last-btn");
-      assert.match(await evalJS(t,'document.querySelector("#session-last-record-text").textContent'),/Алексей/);
-      assert.match(await evalJS(t,'document.querySelector("#session-last-record-text").textContent'),/750/);
-      await assertTargets(t,["#session-undo-last-btn"]);
+      await tap(t,quick(a));await waitClean(t,1,total+nominal);
+      assert.equal(await evalJS(t,'document.querySelector("#session-last-record")'),null);
       assert.equal(await evalJS(t,'document.querySelector("#session-operations-count").textContent'),"2");
-      // A receipt is temporary; the game log remains complete and reversible.
-      await until(t,`!${testVisible("#session-last-record")}`,"recent compact receipt expires");
       await tap(t,"#operations-panel > summary");
       const actual=committed[0].ack.operation_id;
       await waitVisible(t,`[data-reverse-operation="${actual}"]`);
@@ -813,7 +808,7 @@ try {
   assert.deepEqual(committed.slice(1).map(x=>[x.body.player_id,x.body.chips]),[[a.player_id,nominal],[d.player_id,nominal]],
     "spatial repeat must not write C; different coordinate D must remain usable");
   baseline+=nominal; // The second intended A entry remains after undoing D.
-  await waitVisible(device,"#session-last-record");
+  assert.equal(await evalJS(device,'document.querySelector("#session-last-record")'),null);
   const own=committed[2].ack.operation_id;
   // Real OperationDTO ledger rows omit request_id: only the mutation receipt
   // has it. Do not accidentally let the fixture mask a lost receipt mapping.
@@ -824,9 +819,11 @@ try {
   const unrelated=insert("buy_in",b.player_id,300);
   await refresh(device);
   await stateIs(device,`s.operations.some(o=>o.id===${JSON.stringify(unrelated.id)})`,"later unrelated record visible");
-  await waitVisible(device,"#session-undo-last-btn");
-  assert.match(await evalJS(device,'document.querySelector("#session-last-record-text").textContent'),new RegExp(d.name));
-  await tap(device,"#session-undo-last-btn");
+  if(!await evalJS(device,'document.querySelector("#operations-panel").open'))await tap(device,"#operations-panel > summary");
+  const undoOwn=`[data-reverse-operation="${own}"]`;
+  await waitVisible(device,undoOwn);
+  assert.match(await evalJS(device,`document.querySelector('${undoOwn}').closest(".operation-row").textContent`),new RegExp(d.name));
+  await tap(device,undoOwn);
   // Undo either explicitly confirms the identified operation or immediately
   // reverses it. If a sheet appears it must still identify the same person.
   await until(device,`!document.querySelector("#modal-root").hidden || (async()=>{const {state:s}=await import("/static/js/state.js");return s.session?.totalChips===${baseline+300}})()`,"targeted undo");

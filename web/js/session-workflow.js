@@ -38,17 +38,9 @@ export function readLastSessionIntent(scope,sessionId) {
 }
 export function saveLastSessionIntent(scope,sessionId,{kind,playerId,amount,requestIds,operationIds=[]}) {
   const entries=requestIds.map((requestId,i)=>({requestId,operationId:operationIds[i]||null}));
-  const intent={kind,playerId,amount,entries,undone:false,recordedAt:Date.now()};
+  const intent={kind,playerId,amount,entries,undone:false};
   return validIntent(intent) && new Set(requestIds).size===requestIds.length &&
     write(keyFor(scope,sessionId,"last"),intent);
-}
-// A receipt is only temporary feedback. Old workflows without a timestamp
-// have no receipt window; their operations remain available in the journal.
-export const LAST_INTENT_RECEIPT_MS = 12000;
-export function lastIntentReceiptRemaining(intent,now=Date.now()) {
-  if(!validIntent(intent)||intent.undone||!Number.isFinite(intent.recordedAt)||
-    !Number.isFinite(now)||intent.recordedAt>now)return 0;
-  return Math.max(0,intent.recordedAt+LAST_INTENT_RECEIPT_MS-now);
 }
 export function noteSessionIntentAck(scope,sessionId,requestId,operationId) {
   const intent=readLastSessionIntent(scope,sessionId);
@@ -132,7 +124,7 @@ export function makePointerIntentGate({now=()=>Date.now(),maxClickLagMs=1200}={}
 }
 
 // A fast second physical tap at the same spot is usually the first tap's
-// repetition, even if a sync/last-record strip has moved another player into
+// repetition, even if a sync strip has moved another player into
 // that spot. Do not infer this from player identity: distinct positions and
 // keyboard actions remain independent. Store only accepted gesture starts.
 export function makeSpatialQuickIntentGuard({now=()=>Date.now(),quietMs=QUICK_BUY_FEEDBACK_MS,radiusPx=8}={}) {
