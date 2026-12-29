@@ -34,7 +34,7 @@ func (r *AdminRepository) UpdateSessionConfig(tx usecase.Tx, sessionID entity.Se
 		UPDATE sessions
 		SET chip_rate = $2,
 			big_blind = $3,
-			currency = $4
+			currency = COALESCE(NULLIF($4::text,''),currency)
 		WHERE id = $1
 	`, sessionID, chipRate, bigBlind, currency)
 	if err != nil {

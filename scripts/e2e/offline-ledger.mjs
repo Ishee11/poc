@@ -263,7 +263,7 @@ try {
   assert.deepEqual(await displayedGameTime(), ['28.12.2026','23:45','29.12.2026','00:15']);
   assert.equal(await ev('document.getElementById("workspace-game-time-note").hidden'),true);
   const opDisplay=await ev('document.getElementById("operations-wrap").textContent');
-  const opTimes=await ev(`[${JSON.stringify(times.buy)},${JSON.stringify(times.cash)}].map(v=>new Date(v).toLocaleString([],{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"}))`);
+  const opTimes=['28.12.2026, 23:50','29.12.2026, 00:10'];
   assert.ok(opDisplay.includes(opTimes[0]) && opDisplay.includes(opTimes[1]),opDisplay);
   const pageStarted=await ev('performance.timeOrigin');
   await net(true);await call("Page.reload",{ignoreCache:false});

@@ -120,7 +120,7 @@ test("classifies HTTP, malformed JSON, offline and network outcomes", async () =
   const cases = [
     [200, "{}", ERROR_KINDS.NONE],
     [401, '{"error":"unauthorized"}', ERROR_KINDS.AUTHORIZATION],
-    [403, '{"error":"forbidden"}', ERROR_KINDS.AUTHORIZATION],
+    [403, '{"error":"forbidden"}', ERROR_KINDS.DOMAIN],
     [408, '{"error":"timeout"}', ERROR_KINDS.RETRYABLE_HTTP],
     [409, '{"error":"conflict"}', ERROR_KINDS.DOMAIN],
     [429, '{"error":"limited"}', ERROR_KINDS.RETRYABLE_HTTP],
@@ -247,7 +247,7 @@ test("maps classifications and statuses to replay policy", () => {
     [ERROR_KINDS.NONE, 200, RETRY_ACTIONS.ACCEPTED],
     [ERROR_KINDS.NETWORK, 0, RETRY_ACTIONS.RETRY],
     [ERROR_KINDS.AUTHORIZATION, 401, RETRY_ACTIONS.BLOCK_AUTHORIZATION],
-    [ERROR_KINDS.AUTHORIZATION, 403, RETRY_ACTIONS.BLOCK_AUTHORIZATION],
+    [ERROR_KINDS.DOMAIN, 403, RETRY_ACTIONS.BLOCK_DOMAIN],
     [ERROR_KINDS.RETRYABLE_HTTP, 408, RETRY_ACTIONS.RETRY],
     [ERROR_KINDS.DOMAIN, 409, RETRY_ACTIONS.BLOCK_DOMAIN],
     [ERROR_KINDS.RETRYABLE_HTTP, 429, RETRY_ACTIONS.RETRY],

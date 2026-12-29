@@ -49,9 +49,12 @@ function validateTimeout(timeoutMs) {
 }
 
 export function classifyHTTPResponse({ status, ok, invalidJSON = false }) {
-  if (invalidJSON) return ERROR_KINDS.INVALID_RESPONSE;
-  if (ok) return ERROR_KINDS.NONE;
-  if (status === 401 || status === 403) return ERROR_KINDS.AUTHORIZATION;
+  // For an error response the status is the transport's result. Its body is
+  // optional diagnostics (a proxy may return text/html). Only a success with
+  // an unparseable body is an ambiguous result.
+  if (ok) return invalidJSON ? ERROR_KINDS.INVALID_RESPONSE : ERROR_KINDS.NONE;
+  if (status === 401) return ERROR_KINDS.AUTHORIZATION;
+  if (status === 403) return ERROR_KINDS.DOMAIN;
   if (RETRYABLE_STATUSES.has(status) || status >= 500) {
     return ERROR_KINDS.RETRYABLE_HTTP;
   }
@@ -63,13 +66,15 @@ export function retryPolicy(errorKind, status = 0) {
   if (errorKind === ERROR_KINDS.NONE && status >= 200 && status < 300) {
     return RETRY_ACTIONS.ACCEPTED;
   }
-  if (errorKind === ERROR_KINDS.AUTHORIZATION || status === 401 || status === 403) {
+  if (status === 403) return RETRY_ACTIONS.BLOCK_DOMAIN;
+  if (errorKind === ERROR_KINDS.AUTHORIZATION || status === 401) {
     return RETRY_ACTIONS.BLOCK_AUTHORIZATION;
   }
   if (
     errorKind === ERROR_KINDS.OFFLINE ||
     errorKind === ERROR_KINDS.TIMEOUT ||
     errorKind === ERROR_KINDS.NETWORK ||
+    errorKind === ERROR_KINDS.INVALID_RESPONSE ||
     errorKind === ERROR_KINDS.RETRYABLE_HTTP ||
     RETRYABLE_STATUSES.has(status) ||
     status >= 500
@@ -105,7 +110,7 @@ export function createRequestClient({
     const timeoutMs = validateTimeout(
       options.timeoutMs ?? defaultTimeoutForMethod(method),
     );
-    const { timeoutMs: _timeoutMs, ...fetchOptions } = options;
+    const { timeoutMs: _timeoutMs, allowEmptyResponse = false, ...fetchOptions } = options;
     const externalSignal = fetchOptions.signal;
     const controller =
       typeof AbortControllerImpl === "function" ? new AbortControllerImpl() : null;
@@ -151,47 +156,54 @@ export function createRequestClient({
         : null;
 
     try {
-      const fetchPromise = Promise.resolve().then(() =>
-        fetchImpl(`${baseURL}${path}`, requestOptions),
-      );
-      const response = await (timeoutPromise
-        ? Promise.race([fetchPromise, timeoutPromise])
-        : fetchPromise);
-
-      let text = "";
-      try {
-        text = await response.text();
-      } catch (error) {
-        return {
-          ok: response.ok,
-          status: response.status,
-          body: null,
-          text: String(error),
-          errorKind: ERROR_KINDS.INVALID_RESPONSE,
-        };
-      }
-
-      let body = null;
-      let invalidJSON = false;
-      if (text) {
+      // The timeout covers headers, every body byte and parsing. Fetch itself
+      // resolves after headers only. Racing just that promise can leave a
+      // suspended response.text() holding the UI forever (e.g. broken proxy).
+      const responsePromise = Promise.resolve().then(async () => {
+        const response = await fetchImpl(`${baseURL}${path}`, requestOptions);
+        let text;
         try {
-          body = JSON.parse(text);
-        } catch {
+          text = await response.text();
+        } catch (error) {
+          if (timedOut) throw error;
+          // Even a received 200 does not acknowledge a write or validate a
+          // cached read unless the body has arrived intact.
+          return {
+            ok: false,
+            status: response.ok ? response.status : 0,
+            body: null,
+            text: String(error),
+            errorKind: ERROR_KINDS.INVALID_RESPONSE,
+          };
+        }
+        let body = null;
+        let invalidJSON = false;
+        if (text) {
+          try {
+            body = JSON.parse(text);
+          } catch {
+            invalidJSON = true;
+          }
+        } else if (response.ok && !allowEmptyResponse &&
+                   response.status !== 204 && response.status !== 205 && method !== "HEAD") {
           invalidJSON = true;
         }
-      }
 
-      return {
-        ok: response.ok,
-        status: response.status,
-        body,
-        text,
-        errorKind: classifyHTTPResponse({
+        return {
+          ok: response.ok && !invalidJSON,
           status: response.status,
-          ok: response.ok,
-          invalidJSON,
-        }),
-      };
+          body,
+          text,
+          errorKind: classifyHTTPResponse({
+            status: response.status,
+            ok: response.ok,
+            invalidJSON,
+          }),
+        };
+      });
+      return await (timeoutPromise
+        ? Promise.race([responsePromise, timeoutPromise])
+        : responsePromise);
     } catch (error) {
       let errorKind = ERROR_KINDS.NETWORK;
       if (timedOut || error?.name === "TimeoutError") {

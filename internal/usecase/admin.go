@@ -56,8 +56,10 @@ func (uc *AdminUpdateSessionConfigUseCase) Execute(ctx context.Context, sessionI
 	if bigBlind <= 0 {
 		return valueobject.ErrInvalidChips
 	}
-	if currency != entity.CurrencyRUB && currency != entity.CurrencyUSD {
-		currency = entity.CurrencyRUB
+	// Older admin forms may omit the currency. Preserve the existing value
+	// rather than silently converting a USD game to RUB.
+	if currency != "" && currency != entity.CurrencyRUB && currency != entity.CurrencyUSD {
+		return entity.ErrInvalidCurrency
 	}
 
 	return uc.txManager.RunInTx(ctx, func(tx Tx) error {

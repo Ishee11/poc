@@ -91,6 +91,10 @@ type SessionParticipantWriter interface {
 }
 
 type ProjectionRepository interface {
+	// HistoryRevision returns the count and an opaque change token over the full operation set.
+	// It must use the same transaction snapshot as ListBySession.
+	HistoryRevision(tx Tx, sessionID entity.SessionID) (total int64, revision string, err error)
+
 	GetSessionAggregates(tx Tx, sessionID entity.SessionID) (SessionAggregates, error)
 
 	GetPlayerAggregates(tx Tx, sessionID entity.SessionID) (map[entity.PlayerID]PlayerAggregates, error)

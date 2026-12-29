@@ -29,8 +29,8 @@ import {
 	ownershipConflictRequiresRefresh,
 	playerContext,
 } from "./account-ownership-ui.js";
-import { initI18n, onLanguageChange, setLanguage, t } from "./i18n.js";
-import { initializeLocalDatabase, scopedClient, currentScopeUsable } from "./scoped-local-db.js";
+import { getLanguage, initI18n, onLanguageChange, setLanguage, t } from "./i18n.js";
+import { initializeLocalDatabase, scopedClient, currentScopeUsable, markLocalStorageFailure, noteRestoredStorageScope, rememberLocalPlayer, adoptStorageAfterAcknowledgement, STORAGE_INSTANCE_PREFIX, storagePageSuspended, suspendScopedLocalStorage, resumeScopedLocalStorage } from "./scoped-local-db.js";
 import { readLegacyOutboxCount } from "./offline-db.js";
 import { accountScope, canReplay, canQueueOffline, gameWritesSupported, readOfflineGrant, restoreOfflineIdentity, saveOfflineGrant, OFFLINE_GRANT_KEY, expectedAccount, hasOfflineGrant } from "./offline-identity.js";
 import { createOutboxReplay, sendPersistedCommand } from "./offline-sync.js";
@@ -83,6 +83,7 @@ import {
   renderOperations,
   renderSession,
   renderSessionSyncStatus,
+  refreshSessionQueueUI,
   renderSettlement,
 } from "./ui/session.js";
 import { initBlindsClock, openBlindsClock, renderBlindsClock } from "./ui/blinds.js";
@@ -99,6 +100,121 @@ import {
   showNotice,
 } from "./utils.js";
 
+// Aggregate indicator is deliberately independent of the table's own queue.
+const ru = (r,e) => getLanguage()==="en" ? e : r;
+function renderGlobalSync() {
+  const bar=document.getElementById("global-sync-bar"), label=document.getElementById("global-sync-status");
+  const detail=document.getElementById("global-sync-detail"), review=document.getElementById("global-sync-review"), retry=document.getElementById("global-sync-retry");
+  if(!bar||!label||!detail||!review||!retry)return;
+  bar.hidden=!state.authUser;
+  if(bar.hidden){label.textContent="";detail.textContent="";review.hidden=true;retry.hidden=true;return;}
+  if(!currentScopeUsable()){label.textContent=ru("Офлайн-хранилище не готово","Offline storage not ready");detail.textContent="";review.hidden=true;retry.hidden=true;return;}
+  const rows=state.outboxSessionStatuses || [];
+  const pending=rows.reduce((n,r)=>n+r.pendingCount,0), blocked=rows.reduce((n,r)=>n+r.blockedCount,0);
+  const frozen=state.localRuntimeStatus==="frozen", offline=navigator.onLine===false || state.apiReachable!==true;
+  const authBlocked=rows.some(r=>r.frozen&&r.errorKind==="authorization");
+  if(state.localStorageLossDetected) label.textContent=ru("Локальная база изменилась. Старые записи могут быть утрачены; ввод приостановлен.","Local database changed. Previous entries may be lost; writes paused.");
+  else if(frozen) label.textContent=t("sync.globalStorageFrozen");
+  else if(!state.outboxQueueKnown) label.textContent=ru("Очередь ещё не проверена","Outbox not checked yet");
+  else if(blocked) label.textContent=t("sync.globalBlocked",{count:blocked});
+  else if(pending) label.textContent=t("sync.globalPending",{count:pending});
+  else if(offline) label.textContent=t("sync.globalOffline");
+  else label.textContent=t("sync.globalReady");
+  const parts=[];
+  if(state.sessionLastConfirmedAt && Number.isFinite(Date.parse(state.sessionLastConfirmedAt))) parts.push(t("sync.globalConfirmed",{time:new Date(state.sessionLastConfirmedAt).toLocaleTimeString(getLanguage()==="en"?"en-GB":"ru-RU", {hour:"2-digit",minute:"2-digit",hour12:false})}));
+  if(isSessionRoute()&&state.session?.status==="active"&&!state.tableStreamHealthy&&!offline) parts.push(ru("Проверяем связь с игрой","Checking live connection"));
+  if(authBlocked) parts.push(ru("Нужно подтвердить вход","Sign-in must be verified"));
+  const grant=readOfflineGrant();
+  if(grant && grant.expires-Date.now()<2*3600000) parts.push(ru("Офлайн-доступ скоро истечёт","Offline access expires soon"));
+  detail.textContent=parts.join(" · "); detail.hidden=!parts.length;
+  const target=rows.find(r=>r.frozen)||rows.find(r=>r.pendingCount>0);
+  review.hidden=!target;review.dataset.sessionId=target?.sessionId||"";
+  retry.hidden=!(frozen||blocked||pending||offline||!state.outboxQueueKnown);
+  retry.textContent=authBlocked?ru("Войти","Sign in"):t("sync.retry");
+}
+async function retryGlobalSync() {
+  const scope=accountScope();
+  if(!currentScopeUsable())return;
+  if(state.localRuntimeStatus==="frozen"){
+    try {
+      if(!await initializeLocalDatabase({recover:true}) || scope!==accountScope())return;
+      await refreshQueueSummary(scope);
+      subscribeToTableChanges(scope);
+    }catch{return;}
+  }
+  if(state.outboxSessionStatuses.some(r=>r.frozen&&r.errorKind==="authorization")){
+    // Explicit user action: credentials must be verified; do not automatically
+    // release a repeatedly rejected account just by pressing Retry.
+    state.authMode="login";state.authLoginOpen=true;
+    await openAccount();
+    if(state.authUser)showNotice(ru("Выйдите из аккаунта и войдите снова. Локальная очередь останется на устройстве.","Sign out and sign in again. Your queued entries stay on this device."),"info");
+    return;
+  }
+  await refreshRemoteState({reason:"manual",force:true});
+  if(scope===accountScope())void sessionOutboxReplay.requestReplay({allowEarlyRetry:true});
+}
+function initGlobalSync(){
+  document.getElementById("global-sync-review")?.addEventListener("click",e=>{
+    const id=e.currentTarget.dataset.sessionId;
+    if(id && currentScopeUsable())void openSession(id);
+  });
+  document.getElementById("global-sync-retry")?.addEventListener("click",()=>void retryGlobalSync());
+  document.getElementById("offline-preflight-btn")?.addEventListener("click",()=>void openOfflinePreflight());
+  for(const type of ["online","offline","poker-screen-change","poker-storage-failed"])window.addEventListener(type,()=>{renderGlobalSync();if(type==="poker-storage-failed")refreshSessionQueueUI();});
+  document.addEventListener("visibilitychange",renderGlobalSync);
+  onLanguageChange(renderGlobalSync);
+  renderGlobalSync();
+}
+function exportableCommand(command) {
+  // Scope is checked before and after collecting; no credentials, cookies,
+  // raw response bodies, private app state, or other users' records.
+  const pick=(value,keys)=>Object.fromEntries(keys.filter(k=>Object.hasOwn(value||{},k)).map(k=>[k,value[k]]));
+  return {...pick(command,["session_id","request_id","kind","sequence","created_at","status","attempts","last_attempt_at","last_error_kind"]),
+    payload:pick(command.payload,["session_id","request_id","client_id","player_id","name","chips","target_operation_id","chip_rate","big_blind","currency"])};
+}
+async function openOfflinePreflight() {
+  const scope=accountScope();if(!currentScopeUsable()||!scope.startsWith("account:"))return;
+  if(document.getElementById("offline-preflight-dialog")?.open)return;
+  const dialog=document.createElement("dialog");dialog.id="offline-preflight-dialog";dialog.className="modal";
+  const title=document.createElement("h3");title.id="offline-preflight-heading";title.textContent=t("sync.preflight");
+  dialog.setAttribute("aria-labelledby",title.id);
+  const info=document.createElement("p"), storage=document.createElement("p"), journalInfo=document.createElement("p"), warning=document.createElement("p"), actions=document.createElement("div");actions.className="modal-actions";
+  warning.textContent=ru("Не очищайте данные сайта и не удаляйте приложение, пока очередь не пуста. Экспорт — резервная копия журнала, не подтверждение записи на сервере.","Do not clear site data or uninstall while entries are queued. Export is a journal copy, not proof of a server write.");
+  function button(text,fn){const b=document.createElement("button");b.type="button";b.className="secondary";b.textContent=text;b.onclick=fn;actions.append(b);return b;}
+  button(ru("Закрыть","Close"),()=>dialog.close());
+  const persistButton=button(ru("Защитить локальные данные","Request persistent storage"),async()=>{
+    if(scope!==accountScope())return;
+    try{await navigator.storage?.persist?.();}catch{}
+    await showStorage();
+  });
+  persistButton.hidden=typeof navigator.storage?.persist!=="function";
+  const adoptButton=button(ru("Принять новую базу","Accept replacement database"),async()=>{
+    if(scope!==accountScope()||!state.localStorageLossDetected)return;
+    if(!window.confirm(ru("Это НЕ восстановление старой очереди. Если браузер удалил прежнюю базу, её записи могут быть утрачены. Подтверждаете использование обнаруженной базы?","This does NOT restore the previous queue. If the browser removed it, entries may have been lost. Accept the discovered database?")))return;
+    try{if(await adoptStorageAfterAcknowledgement(scope)){await refreshQueueSummary(scope);dialog.close();void retryGlobalSync();}}catch{journalInfo.textContent=ru("Не удалось проверить новую базу.","Cannot verify replacement database.");}
+  });
+  adoptButton.hidden=!state.localStorageLossDetected;
+  const exportButton=button(ru("Скачать журнал очереди","Download queued journal"),async()=>{
+    if(scope!==accountScope()||!currentScopeUsable())return;
+    try {
+      const records=await scopedClient(scope).readOutboxSessionJournal();
+      if(scope!==accountScope()||!currentScopeUsable()||!dialog.open)return;
+      const payload={version:1,exported_at:new Date().toISOString(),tables:records.map(r=>({session_id:r.snapshot?.session_id||r.commands?.[0]?.session_id,commands:(r.commands||[]).map(exportableCommand)}))};
+      const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:"application/json"}));
+      const a=document.createElement("a");a.href=url;a.download="poker-pending-journal.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    } catch {journalInfo.textContent=ru("Очередь не удалось прочитать; ничего не удалено.","Cannot read queue; nothing deleted.");}
+  });
+  dialog.append(title,info,storage,journalInfo,warning,actions);document.body.append(dialog);
+  const tick=()=>{if(scope!==accountScope()||!currentScopeUsable()){dialog.close();return;}const grant=readOfflineGrant();const mins=Math.max(0,Math.floor(((grant?.expires||Date.now())-Date.now())/60000));info.textContent=ru(`До истечения офлайн-доступа: ${Math.floor(mins/60)} ч ${mins%60} мин.`,`Offline access expires in ${Math.floor(mins/60)} h ${mins%60} min.`);journalInfo.textContent=state.outboxQueueKnown?ru(`В очереди: ${state.sessionPendingCount+state.sessionBlockedCount}.`,`Queued: ${state.sessionPendingCount+state.sessionBlockedCount}.`):ru("Состояние очереди неизвестно.","Outbox state unknown.");exportButton.disabled=false;};
+  async function showStorage(){
+    try{const [estimate,persisted]=await Promise.all([navigator.storage?.estimate?.(),navigator.storage?.persisted?.()]);
+      if(scope!==accountScope()||!dialog.open)return;
+      storage.textContent=ru("Хранилище: ","Storage: ")+(persisted?ru("защищено по возможности","persistent"):ru("браузер может очистить данные","browser may evict data"))+(estimate?.quota?ru(`. Использовано ${Math.round((estimate.usage||0)/1048576)} из ${Math.round(estimate.quota/1048576)} МБ.`,`. Used ${Math.round((estimate.usage||0)/1048576)} of ${Math.round(estimate.quota/1048576)} MB.`):"");
+    }catch{storage.textContent=ru("Браузер не сообщил состояние хранилища.","Storage availability unavailable.");}
+  }
+  const interval=setInterval(tick,1000);dialog.addEventListener("close",()=>{clearInterval(interval);dialog.remove();},{once:true});
+  dialog.showModal();tick();void showStorage();
+}
 function makeReplay(scope) {
 const client = scopedClient(scope);
 return createOutboxReplay({
@@ -108,11 +224,12 @@ return createOutboxReplay({
     blockOutboxCommand: client.blockOutboxCommand,
     countPendingAndBlockedCommands: client.countPendingAndBlockedCommands,
     readReplayDiagnostics: client.readReplayDiagnostics,
+    listOutboxSessionStatuses: client.listOutboxSessionStatuses,
   },
   send: async (command) => {
     // An identity/capability check can be in flight after an IDB claim.
     // No HTTP request was made: release via retry, never invent a server 401.
-    if (!canReplay() || accountScope() !== scope)
+    if (storagePageSuspended() || !canReplay() || accountScope() !== scope)
       return { ok: false, status: 0, errorKind: "network" };
     let result = await sendPersistedCommand(command, expectedAccount(),
       { startSession, createPlayer, finishSession, buyIn, cashOut, reverseOperation },
@@ -135,31 +252,46 @@ return createOutboxReplay({
     });
     return result;
   },
-  reconcile: (command, result) => reconcileReplayedSessionCommand(command, result, client, scope),
-  isActive: () => document.visibilityState !== "hidden" && canReplay() && accountScope() === scope,
+  reconcile: async (command,result) => {
+    const ok=await reconcileReplayedSessionCommand(command,result,client,scope);
+    if (ok && command.kind === "create_player" && scope === accountScope())
+      rememberLocalPlayer({player_id:command.payload.client_id,name:command.payload.name},scope);
+    return ok;
+  },
+  isActive: () => !storagePageSuspended() && document.visibilityState !== "hidden" && canReplay() && accountScope() === scope,
   onStatus: ({
     status,
     pendingCount,
     blockedCount,
     lastSuccessfulReplayAt,
     errorDetails,
+    sessionStatuses = [],
   }) => {
-    if (accountScope() !== scope) return;
+    if (storagePageSuspended() || accountScope() !== scope) return;
+    const currentWasQueued=state.outboxSessionStatuses?.some(r=>r.sessionId===state.activeSessionId&&(r.pendingCount||r.blockedCount));
     state.sessionReplayStatus = status;
     state.sessionPendingCount = pendingCount;
     state.sessionBlockedCount = blockedCount;
     state.sessionLastSuccessfulReplayAt = lastSuccessfulReplayAt;
     state.sessionReplayError = errorDetails;
-    renderSessionSyncStatus();
-    if (status === "idle" && pendingCount === 0 && state.sessionDataSource === "cache") void refreshOpenSession();
+    state.outboxSessionStatuses = sessionStatuses;
+    state.outboxQueueKnown = true;
+    renderGlobalSync();
+    refreshSessionQueueUI();
+    if (status === "authorization_blocked") void recoverAuthAfterReplay(scope,sessionStatuses);
+    if (state.activeSessionId && !sessionStatuses.some(row=>row.sessionId===state.activeSessionId&&(row.pendingCount||row.blockedCount)) && state.sessionDataSource === "cache") {
+      const revision=JSON.stringify([scope,state.activeSessionId,state.sessionLocalRevision]);
+      if(currentWasQueued||refreshAfterQueueRevision!==revision){refreshAfterQueueRevision=revision;void refreshOpenSession();}
+    }
   },
 });
 
 }
 let replayScope = "";
+let refreshAfterQueueRevision="";
 let replay = null;
 function getReplay() {
-  if (!canReplay()) return null;
+  if (storagePageSuspended() || !canReplay()) return null;
   const scope = accountScope();
   if (replayScope !== scope || !replay) { replay?.dispose(); replay = makeReplay(scope); replayScope = scope; }
   return replay;
@@ -182,9 +314,11 @@ async function bootstrapApplication() {
     window.pokerStartup?.setPhase("bootstrap");
     initI18n();
     registerAppShellServiceWorker();
-    restoreOfflineIdentity();
+    if (restoreOfflineIdentity()) noteRestoredStorageScope();
     watchGrantExpiry();
-    void readLegacyOutboxCount().then(count => {
+    initGlobalSync();
+    initializeForegroundStorageLifecycle();
+    if(!storagePageSuspended())void readLegacyOutboxCount().then(count => {
       const legacy = document.getElementById("legacy-outbox-warning");
       if (legacy && count > 0) legacy.hidden = false;
     });
@@ -286,6 +420,10 @@ async function bootstrapApplication() {
           }
           return;
         }
+        if(state.authUiEnabled && state.localFirstSessionWritesEnabled){
+          showNotice(ru("Нельзя начать новую игру без надёжного локального хранилища. Проверьте готовность к офлайну.","Cannot start a new game without reliable local storage. Check offline readiness."),"error");
+          return;
+        }
         const res = await startSession({ chipRate, bigBlind, currency });
         if (!res.ok || !res.body?.session_id) {
           showNotice(describeError(res, t("error.failedStartSession")), "error");
@@ -307,10 +445,11 @@ async function bootstrapApplication() {
     window.pokerStartup?.ready();
     // Route rendering does not wait for authentication or the network.
     void (async () => {
-      if (currentScopeUsable()) await openInitialRoute({ cacheOnly: true });
+      if (!storagePageSuspended() && currentScopeUsable()) await openInitialRoute({ cacheOnly: true });
       void refreshRemoteState({ reason: "startup", force: true });
     })().catch(() => { void refreshRemoteState({ reason: "startup", force: true }); });
     window.addEventListener("storage", (event) => {
+      if (event.key===STORAGE_INSTANCE_PREFIX+accountScope()){location.reload();return;}
       if (event.key !== null && event.key !== OFFLINE_GRANT_KEY) return;
       if ((state.authUser?.id && !hasOfflineGrant()) || (!state.authUser && event.newValue)) {
         // Another tab logged out or switched accounts. Never render its old view.
@@ -319,12 +458,14 @@ async function bootstrapApplication() {
     });
     // The online event misses captive portals and partially broken connections.
     window.setInterval(() => {
-      if (document.visibilityState !== "visible") return;
+      if (storagePageSuspended() || document.visibilityState !== "visible") return;
       expireStaleView();
       // Healthy sessions already receive table events. Only poll to recover
       // from an outage (including networks reporting "online" incorrectly).
       if (navigator.onLine !== false && (!state.authChecked || state.apiReachable !== true || (state.authUiEnabled && state.serverOfflineVersion !== 1) || state.sessionRefreshStatus === "failed"))
         void refreshRemoteState({ reason: "periodic" });
+      checkTableStream();
+      renderGlobalSync();
     }, VISIBLE_REFRESH_INTERVAL_MS);
   } catch (error) {
     window.pokerStartup?.fail("bootstrap", error, { fatal: true, phase: "bootstrap" });
@@ -364,6 +505,7 @@ function showInitialRouteShell() {
 let lobbyLoadPromise = null;
 
 function loadLobbyData(options = {}) {
+  if (options.cacheOnly) return Promise.all([loadSessions(options),loadPlayersOverview(options)]);
   if (lobbyLoadPromise) return lobbyLoadPromise;
   lobbyLoadPromise = Promise.all([loadSessions(options), loadPlayersOverview(options)])
     .finally(() => { lobbyLoadPromise = null; });
@@ -371,6 +513,26 @@ function loadLobbyData(options = {}) {
 }
 
 let currentTableStream = null;
+let tablePollAt=0, tablePollFlight=null, tableStreamGeneration=null;
+const TABLE_STREAM_TIMEOUT_MS=18_000, TABLE_COHERENT_POLL_MS=20_000;
+function checkTableStream() {
+  if (storagePageSuspended() || document.visibilityState==="hidden" || navigator.onLine===false || !state.activeSessionId || state.session?.status!=="active" || !isSessionRoute()) return;
+  const now=Date.now(), stream=currentTableStream;
+  const healthy=Boolean(stream?.lastEvidence && now-stream.lastEvidence<TABLE_STREAM_TIMEOUT_MS);
+  state.tableStreamHealthy=healthy;
+  // Poll coherently even if heartbeat frames arrive: a notification can be
+  // lost without disconnect. Never use three independent API reads.
+  const seenConfirmed=Date.parse(state.sessionLastConfirmedAt||"")||0;
+  const lastCheck=Math.max(tablePollAt,seenConfirmed);
+  if ((!healthy || now-lastCheck >= TABLE_COHERENT_POLL_MS) && now-tablePollAt>=TABLE_COHERENT_POLL_MS && !tablePollFlight) {
+    tablePollAt=now;
+    tablePollFlight=Promise.resolve(refreshOpenSession()).catch(()=>{}).finally(()=>{tablePollFlight=null;renderGlobalSync();});
+  }
+  if(stream && !healthy && now-stream.openedAt>=TABLE_STREAM_TIMEOUT_MS) {
+    stream.source.close();clearTimeout(stream.retry);currentTableStream=null;syncTableEvents();
+  }
+  renderGlobalSync();
+}
 
 function syncTableEvents() {
   const match = /^\/session\/([^/]+)(?:\/results)?$/.exec(window.location.pathname);
@@ -380,12 +542,14 @@ function syncTableEvents() {
   const key = match && sessionId && match[1] === encodeURIComponent(sessionId) &&
       state.session?.id === sessionId && state.session?.status === "active" &&
       (screen === "session" || screen === "results") &&
-      document.visibilityState !== "hidden" && navigator.onLine !== false &&
+      !storagePageSuspended() && document.visibilityState !== "hidden" && navigator.onLine !== false &&
       typeof window.EventSource === "function"
     ? JSON.stringify([sessionId, guestId, authIdentity()])
     : null;
 
   if (currentTableStream?.key === key) return;
+  if (tableStreamGeneration!==key) { tableStreamGeneration=key;tablePollAt=0; }
+  state.tableStreamHealthy=false;
   if (currentTableStream) {
     clearTimeout(currentTableStream.retry);
     currentTableStream.source.close();
@@ -394,7 +558,7 @@ function syncTableEvents() {
   if (!key) return;
 
   const source = new EventSource(tableEventsURL(sessionId, guestId));
-  const stream = { key, source, running: false, pending: null, retry: null, failures: 0 };
+  const stream = { key, source, running: false, pending: null, retry: null, failures: 0, openedAt:Date.now(),lastEvidence:0 };
   currentTableStream = stream;
 
   async function drain() {
@@ -431,11 +595,15 @@ function syncTableEvents() {
     }
   }
 
+  const evidence=()=>{if(currentTableStream===stream){stream.lastEvidence=Date.now();state.tableStreamHealthy=true;renderGlobalSync();}};
+  source.addEventListener("ready",evidence);source.addEventListener("heartbeat",evidence);
+  source.addEventListener("error",()=>{if(currentTableStream===stream){stream.lastEvidence=0;state.tableStreamHealthy=false;checkTableStream();}});
   source.addEventListener("table", (event) => {
     if (currentTableStream !== stream) return;
     let signal;
     try { signal = JSON.parse(event.data); } catch { return; }
     if (!["ready", "full", "ledger"].includes(signal?.kind)) return;
+    evidence();
     // Do not skip earlier invalidations when more than one arrives.
     stream.pending = stream.pending ? { kind: "full" } : signal;
     clearTimeout(stream.retry);
@@ -452,9 +620,10 @@ function initializeRemoteRefreshLifecycle() {
     window.addEventListener(event, () => queueMicrotask(syncTableEvents));
   }
   document.addEventListener("visibilitychange", syncTableEvents);
+  window.setInterval(checkTableStream,5_000);
   window.addEventListener("poker-screen-change", (event) => {
-    if (event.detail === "lobby" && state.authChecked) {
-      void loadLobbyData().catch((error) => console.warn("Lobby refresh failed", error));
+    if (!storagePageSuspended() && event.detail === "lobby") {
+      void loadLobbyData({cacheOnly: !state.authChecked || navigator.onLine===false}).catch((error) => console.warn("Lobby refresh failed", error));
     }
   });
   window.addEventListener("offline", () => {
@@ -466,20 +635,21 @@ function initializeRemoteRefreshLifecycle() {
     state.serverOfflineVersion = null;
     state.serverOfflineTimestampVersion = null;
     state.replayIdentityVerified = false;
-    replayAuthorizationScope = "";
+    if(storagePageSuspended())return;
     // A previous refresh may still be unwinding its offline requests.
     const active = remoteRefreshPromise;
     if (active) void active.then(() => refreshRemoteState({ reason: "online", force: true }));
     else void refreshRemoteState({ reason: "online", force: true });
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState !== "visible") return;
+    if (storagePageSuspended() || foregroundResume || document.visibilityState !== "visible") return;
     expireStaleView();
     void refreshRemoteState({ reason: "visible" });
   });
 }
 
 function refreshRemoteState({ reason, force = false }) {
+  if (storagePageSuspended()) return Promise.resolve();
   if (remoteRefreshPromise) return remoteRefreshPromise;
   const now = Date.now();
   if (!force && reason === "visible" && now - lastVisibleRefreshAt < VISIBLE_REFRESH_INTERVAL_MS) {
@@ -500,11 +670,13 @@ function refreshRemoteState({ reason, force = false }) {
 }
 
 async function runRemoteRefresh(reason) {
+  const generation=foregroundStorageGeneration;
   const priorAuth = authIdentity();
   const priorPath = window.location.pathname;
   window.pokerStartup?.setPhase("auth_initialization");
   state.replayIdentityVerified = false;
   const configResult = await loadAuthConfig();
+  if(storagePageSuspended()||generation!==foregroundStorageGeneration)return;
   state.apiReachable = configResult.ok;
   reportRemoteFailure(configResult, "auth", "auth_config");
   applyUiFeatureFlags();
@@ -513,6 +685,7 @@ async function runRemoteRefresh(reason) {
   let telegramReturn = null;
   if (state.authUiEnabled) {
     authResult = await loadCurrentUser();
+    if(storagePageSuspended()||generation!==foregroundStorageGeneration)return;
     state.apiReachable = authResult.ok || authResult.status === 401;
     if (authResult?.status !== 401) reportRemoteFailure(authResult, "auth", "session_restore");
     void loadGuestPlayers().then(result => reportRemoteFailure(result, "auth", "guest_players"));
@@ -565,7 +738,9 @@ function reportRemoteFailure(result, category, phase) {
 }
 
 async function loadAuthConfig() {
+  const generation=foregroundStorageGeneration;
   const res = await getAuthConfig();
+  if(storagePageSuspended()||generation!==foregroundStorageGeneration)return res;
   state.serverOfflineVersion = res.ok ? (res.body?.offline_first_version === 1 ? 1 : 0) : null;
   state.serverOfflineTimestampVersion = state.serverOfflineVersion === 1 && res.body?.offline_timestamp_version === 1 ? 1 : null;
   const warning = document.getElementById("incompatible-server-warning");
@@ -637,10 +812,63 @@ function applyTelegramReturn(result) {
 }
 
 function localStorageFailed(error) {
-  state.localRuntimeStatus = "unavailable";
-  state.localRuntimeError = error instanceof Error ? error.message : "IndexedDB unavailable";
-  renderSessionSyncStatus();
-  console.warn("Local session storage unavailable; continuing online-only", error);
+  if(storagePageSuspended()||error?.code==="storage_suspended")return;
+  markLocalStorageFailure(error,accountScope());
+  renderGlobalSync();
+  refreshSessionQueueUI();
+  console.warn("Local session storage unavailable", error);
+}
+
+let foregroundStorageGeneration=0,foregroundResume=null,foregroundLifecycleInstalled=false;
+function initializeForegroundStorageLifecycle(){
+  if(foregroundLifecycleInstalled)return;
+  foregroundLifecycleInstalled=true;
+  const suspend=()=>{
+    if(storagePageSuspended())return;
+    foregroundStorageGeneration++;
+    state.replayIdentityVerified=false;
+    state.serverOfflineVersion=null;state.serverOfflineTimestampVersion=null;
+    replay?.dispose();replay=null;replayScope="";
+    unsubscribeTableChanges?.();unsubscribeTableChanges=null; subscribedScope="";
+    suspendScopedLocalStorage();syncTableEvents();
+    // Durable operations committed before suspend remain on disk, including
+    // a send whose server acknowledgement was never received.
+  };
+  const resume=()=>{
+    if(document.visibilityState==="hidden"||!storagePageSuspended())return;
+    const generation=++foregroundStorageGeneration;
+    resumeScopedLocalStorage();
+    if(state.localRuntimeStatus!=="frozen")state.localRuntimeStatus="initializing";
+    foregroundResume=(async()=>{
+      expireStaleView();
+      const scope=accountScope(), stillHere=()=>!storagePageSuspended()&&generation===foregroundStorageGeneration&&scope===accountScope();
+      try{
+        if(state.localRuntimeStatus!=="frozen"&&currentScopeUsable()&&await initializeLocalDatabase()){
+          if(!stillHere())return;
+          subscribeToTableChanges(scope);await refreshQueueSummary(scope);
+          if(!stillHere())return;
+          if(state.activeSessionId&&isSessionRoute())await rehydrateOpenSession(scope,state.activeSessionId,"foreground_resume");
+          else await openInitialRoute({fromHistory:true,cacheOnly:true});
+        }
+      }catch(error){if(stillHere())localStorageFailed(error);}
+      if(storagePageSuspended()||generation!==foregroundStorageGeneration)return;
+      if(navigator.onLine!==false){
+        if(remoteRefreshPromise)await remoteRefreshPromise;
+        if(!storagePageSuspended()&&generation===foregroundStorageGeneration)await refreshRemoteState({reason:"foreground-resume",force:true});
+      }
+      renderGlobalSync();
+    })().finally(()=>{if(generation===foregroundStorageGeneration)foregroundResume=null;});
+  };
+  document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="hidden")suspend();else resume();});
+  document.addEventListener("freeze",suspend);
+  document.addEventListener("resume",resume);
+  window.addEventListener("pagehide",suspend);
+  window.addEventListener("pageshow",resume);
+  window.addEventListener("focus",resume);
+  // Some WebViews miss a resume/visibility event. Only actual visible
+  // documents can self-heal; JS timers do not run during a true page freeze.
+  window.setInterval(()=>{if(document.visibilityState==="visible"&&storagePageSuspended())resume();},5000);
+  if(document.visibilityState==="hidden")suspend();
 }
 
 function initializeLocalRuntime() {
@@ -648,11 +876,13 @@ function initializeLocalRuntime() {
   state.localRuntimeStatus = "initializing";
   state.localRuntimeError = "";
   initializeReplayLifecycle();
+  if(storagePageSuspended())return;
   void initializeLocalDatabase().then((ready) => {
     if (accountScope() !== scope || !ready) return;
-    state.localRuntimeStatus = "available";
+    renderGlobalSync();
     renderSessionSyncStatus();
     subscribeToTableChanges(scope);
+    void refreshQueueSummary(scope);
     void resumeReplayAfterAuthentication();
   }).catch(error => { if (accountScope() === scope) localStorageFailed(error); });
 }
@@ -667,11 +897,7 @@ function initializeReplayLifecycle() {
   });
   window.addEventListener("online", renderSessionSyncStatus);
   window.addEventListener("offline", renderSessionSyncStatus);
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-      void sessionOutboxReplay.requestReplay({ allowEarlyRetry: true });
-    }
-  });
+  // Foreground lifecycle verifies the instance and owner before requesting replay.
 }
 
 function registerAppShellServiceWorker() {
@@ -689,7 +915,10 @@ function subscribeToTableChanges(scope) {
   unsubscribeTableChanges?.();
   subscribedScope = scope;
   unsubscribeTableChanges = scopedClient(scope).subscribeLocalRuntimeChanges(({ detail }) => {
-    if (!detail?.remote || scope !== accountScope() || !currentScopeUsable()) return;
+    if (storagePageSuspended() || scope !== accountScope() || !currentScopeUsable()) return;
+    void refreshQueueSummary(scope);
+    if (document.body.dataset.screen === "lobby") void loadLobbyData({cacheOnly:true});
+    if (!detail?.remote) return;
     if (detail.sessionId === state.activeSessionId) void rehydrateOpenSession(scope, detail.sessionId, detail.type);
     if (detail.type === "local_projection_committed" || detail.type === "local_reverse_committed")
       void sessionOutboxReplay.requestReplay();
@@ -697,21 +926,75 @@ function subscribeToTableChanges(scope) {
 }
 
 let replayAuthorizationScope = "";
-async function resumeReplayAfterAuthentication({ release = false } = {}) {
-  const scope = accountScope();
-  if (!currentScopeUsable()) return;
+let boundedAuthRecovery = null;
+const resumeFlights=new Map();
+const retriedAuthHeads = new Set();
+const authBlocks = statuses => statuses.filter(row=>row.frozen && row.errorKind==="authorization" && row.errorDetails?.status!==403);
+const authHeadKey = (scope,row) => JSON.stringify([scope,row.sessionId,row.headRequestId]);
+async function refreshQueueSummary(scope = accountScope()) {
+  const generation=foregroundStorageGeneration;
+  if (storagePageSuspended() || !currentScopeUsable() || scope!==accountScope()) return;
   try {
-    await initializeLocalDatabase();
-    if (scope !== accountScope()) return;
-    state.localRuntimeStatus = "available";
+    const rows=await scopedClient(scope).listOutboxSessionStatuses();
+    if(storagePageSuspended() || generation!==foregroundStorageGeneration || scope!==accountScope() || !currentScopeUsable()) return;
+    state.outboxSessionStatuses=rows;
+    state.outboxQueueKnown=true;
+    state.sessionPendingCount=rows.reduce((sum,row)=>sum+row.pendingCount,0);
+    state.sessionBlockedCount=rows.reduce((sum,row)=>sum+row.blockedCount,0);
+    renderGlobalSync();
+    refreshSessionQueueUI();
+  } catch { /* scoped storage guard already froze any unsafe fallback */ }
+}
+async function recoverAuthAfterReplay(scope,statuses) {
+  const blocks=authBlocks(statuses);
+  if (storagePageSuspended() || !blocks.length || scope!==accountScope() || !state.authUser) return;
+  state.replayIdentityVerified=false;
+  renderGlobalSync();
+  if (boundedAuthRecovery || blocks.some(row=>retriedAuthHeads.has(authHeadKey(scope,row)))) return;
+  const owner=state.authUser.id;
+  // Re-check the account and API online; don't fabricate an authentication
+  // result and don't reuse another account's cookie to release the outbox.
+  boundedAuthRecovery=(async()=>{
+    if(remoteRefreshPromise) await remoteRefreshPromise;
+    if (storagePageSuspended() || scope!==accountScope() || owner!==state.authUser?.id || navigator.onLine===false) return;
+    await refreshRemoteState({reason:"replay-401",force:true});
+    if(scope!==accountScope() || owner!==state.authUser?.id || !canReplay()) return;
+    await resumeReplayAfterAuthentication({autoRelease:true});
+  })();
+  try { await boundedAuthRecovery; } finally { boundedAuthRecovery=null; }
+}
+function resumeReplayAfterAuthentication(options={}) {
+  const scope=accountScope();
+  if(!scope)return Promise.resolve();
+  const active=resumeFlights.get(scope);
+  if(active)return options.release||options.autoRelease?active.then(()=>scope===accountScope()?resumeReplayAfterAuthentication(options):undefined):active;
+  const next=resumeVerifiedScope(scope,options).finally(()=>{if(resumeFlights.get(scope)===next)resumeFlights.delete(scope);});
+  resumeFlights.set(scope,next);
+  return next;
+}
+async function resumeVerifiedScope(scope,{ release = false, autoRelease = false } = {}) {
+  const generation=foregroundStorageGeneration;
+  const stillCurrent=()=>!storagePageSuspended()&&generation===foregroundStorageGeneration&&scope===accountScope();
+  if (!stillCurrent() || !currentScopeUsable()) return;
+  // A quota/IDB failure is not an ordinary network outage. Recovery is an
+  // explicit user action after checking writable storage.
+  if (state.localRuntimeStatus==="frozen") return;
+  try {
+    if (!await initializeLocalDatabase() || !stillCurrent()) return;
     subscribeToTableChanges(scope);
-    if (!canReplay()) return;
-    const changed = replayAuthorizationScope !== scope;
-    if (release || changed) {
-      replayAuthorizationScope = scope;
-      await scopedClient(scope).releaseAuthorizationBlockedCommands();
-    }
-    if (scope === accountScope()) void sessionOutboxReplay.requestReplay({ allowEarlyRetry: release || changed });
+    await refreshQueueSummary(scope);
+    if (!stillCurrent() || !canReplay()) return;
+    const firstVerification = replayAuthorizationScope !== scope;
+    replayAuthorizationScope=scope;
+    const blocks=authBlocks(state.outboxSessionStatuses);
+    if (release || autoRelease || firstVerification || blocks.length) {
+      if (release) for(const key of [...retriedAuthHeads]) if(JSON.parse(key)[0]===scope) retriedAuthHeads.delete(key);
+      if (blocks.length && !blocks.some(row=>retriedAuthHeads.has(authHeadKey(scope,row)))) {
+        for (const row of blocks) retriedAuthHeads.add(authHeadKey(scope,row));
+        await scopedClient(scope).releaseAuthorizationBlockedCommands();
+      } else if (blocks.length) { state.replayIdentityVerified=false; renderGlobalSync(); return; }
+    } else if(blocks.length) return;
+    if (stillCurrent()) void sessionOutboxReplay.requestReplay({ allowEarlyRetry: release || autoRelease || firstVerification });
   } catch (error) { if (scope === accountScope()) localStorageFailed(error); }
 }
 
@@ -803,6 +1086,7 @@ function initAuth() {
       syncAdminMode();
       await loadAccount();
 		if (state.accountOnboardingRequired) await openAccount({ replace: true });
+      await refreshRemoteState({reason:"explicit-login",force:true});
       await resumeReplayAfterAuthentication({ release: true });
       showNotice(
         t(registering ? "notice.registrationSuccess" : "notice.loginSuccess"),
@@ -1053,10 +1337,13 @@ function clearLocalAudienceView() {
   state.activeSessionId = ""; state.session = null; state.sessionDataSource = "none";
   state.selectedPlayerId = ""; state.selectedPlayerDetail = null; state.playersStatsRows = [];
   state.players = []; state.operations = []; state.expenses = []; state.settlementDrafts = {};
-  state.overviewSessions = []; state.overviewSessionPageItems = [];
+  state.overviewSessions = []; state.overviewActiveSessions=null; state.overviewSessionPageItems = [];
   state.overviewPlayers = []; state.overviewPlayersAll = [];
   state.overviewActiveRecentPlayerIds = new Set();
   state.sessionPendingCount = 0; state.sessionBlockedCount = 0;
+  state.outboxSessionStatuses=[]; state.outboxQueueKnown=false; state.sessionLastConfirmedAt=null;
+  state.localRuntimeStatus="uninitialized"; state.localRuntimeError="";state.storageNeedsRecovery=false; state.localStorageLossDetected=false;
+  state.lobbyViewStatus="unavailable"; state.playerDetailViewStatus="unavailable"; state.playersStatsViewStatus="unavailable";
   state.sessionReplayStatus = "idle"; state.sessionReplayError = null; state.sessionLastSuccessfulReplayAt = null;
   state.adminAccounts = []; state.adminAccountsLoading = false;
   window.dispatchEvent(new Event("poker-audience-change"));
@@ -1066,6 +1353,7 @@ function clearLocalAudienceView() {
     const el = document.getElementById(id); if (el) el.replaceChildren();
   }
   setScreen("lobby");
+  renderGlobalSync();
 }
 function authIdentity() {
   const user = state.authUser;
@@ -1074,20 +1362,21 @@ function authIdentity() {
 }
 
 async function loadCurrentUser() {
+  const generation=foregroundStorageGeneration;
   const before = state.authUser;
   const priorIdentity = authIdentity();
   const previouslyChecked = state.authChecked;
   const res = await getCurrentUser();
   const decision = currentUserFromResult(res);
   // A stale request or outage must not undo someone else's successful login.
-  if (!decision.confirmed || state.authUser !== before) return res;
+  if (storagePageSuspended() || generation!==foregroundStorageGeneration || !decision.confirmed || state.authUser !== before) return res;
   state.authChecked = true;
   saveOfflineGrant(decision.user); watchGrantExpiry();
   state.authUser = decision.user; state.replayIdentityVerified = Boolean(decision.user);
   if (priorIdentity !== authIdentity() && before?.id !== decision.user?.id) clearLocalAudienceView();
   renderAuthPanel();
   if (!previouslyChecked || priorIdentity !== authIdentity()) syncAdminMode();
-  if (currentScopeUsable()) void resumeReplayAfterAuthentication();
+  if (currentScopeUsable() && !boundedAuthRecovery) void resumeReplayAfterAuthentication();
   if (state.authUser) {
     if (!previouslyChecked || priorIdentity !== authIdentity() || window.location.pathname === "/profile") void loadAccount().then(() => {
       if (state.accountOnboardingRequired && state.authUser?.id === decision.user?.id) void openAccount({ replace: true });
@@ -1625,18 +1914,18 @@ async function openInitialRoute({ fromHistory = false, cacheOnly = false } = {})
     });
     return;
   }
-  if (cacheOnly && section !== "" && section !== undefined) return;
-  if (cacheOnly) { await loadLobbyData({ cacheOnly: true }); return; }
   if (section === "player" && id) {
-    await loadPlayerDetail(id, { replace: !fromHistory });
+    await loadPlayerDetail(id, { replace: !fromHistory, cacheOnly });
     return;
   }
 
   if (section === "players" && id === "stats") {
-    await openPlayersStats({ replace: !fromHistory });
+    await openPlayersStats({ replace: !fromHistory, cacheOnly });
     return;
   }
 
+  if (cacheOnly && section !== "" && section !== undefined) return;
+  if (cacheOnly) { await loadLobbyData({ cacheOnly: true }); return; }
   if (section === "profile") {
     if (!state.authUiEnabled) {
       setScreen("lobby");

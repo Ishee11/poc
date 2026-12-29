@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"testing"
 	"time"
@@ -430,6 +431,15 @@ func (r fakeProjectionRepo) GetLastOperationType(_ Tx, sessionID entity.SessionI
 		}
 	}
 	return "", false, nil
+}
+
+func (r fakeProjectionRepo) HistoryRevision(tx Tx, sessionID entity.SessionID) (int64, string, error) {
+	ops, err := r.ListBySession(tx, sessionID, len(r.store.ops), 0)
+	if err != nil {
+		return 0, "", err
+	}
+	dtos := operationDTOs(ops)
+	return int64(len(ops)), fmt.Sprintf("%d:%s", len(ops), operationDigest(dtos)), nil
 }
 
 func (r fakeProjectionRepo) ListBySession(_ Tx, sessionID entity.SessionID, limit int, offset int) ([]*entity.Operation, error) {

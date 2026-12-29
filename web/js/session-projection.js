@@ -4,6 +4,7 @@ export const SESSION_REPLAY_REQUEST_EVENT = "poker-session-replay-request";
 
 export const REVERSE_TARGET_KINDS = Object.freeze({
   PENDING_UNSENT: "pending_unsent",
+  DEPENDENT_COMMANDS: "dependent_commands",
   POSSIBLY_SENT: "possibly_sent",
   SERVER_CONFIRMED: "server_confirmed",
   ALREADY_REVERSED: "already_reversed",
@@ -544,7 +545,12 @@ export function classifyReverseTarget(snapshot, commands, operationId) {
     const neverSent =
       originalCommand.status === "pending" &&
       originalCommand.attempts === 0 &&
-      originalCommand.last_attempt_at === null;
+      originalCommand.last_attempt_at === null &&
+      (originalCommand.dispatch_count === undefined || originalCommand.dispatch_count === 0);
+    if (neverSent && commands.some(command => command.session_id === originalCommand.session_id &&
+        command.sequence > originalCommand.sequence)) {
+      return { kind: REVERSE_TARGET_KINDS.DEPENDENT_COMMANDS, operation, command: originalCommand };
+    }
     const unknownOutcomeKinds = new Set([
       "offline",
       "timeout",

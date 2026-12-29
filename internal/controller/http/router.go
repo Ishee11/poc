@@ -74,6 +74,7 @@ func NewRouter(h *Handler) http.Handler {
 	mux.HandleFunc("/sessions/finish", h.Session.FinishSession)
 	mux.HandleFunc("/sessions", h.Session.GetSession)
 	mux.HandleFunc("/sessions/operations", h.Session.GetSessionOperations)
+	mux.HandleFunc("GET /sessions/history", h.Session.GetSessionHistory)
 	mux.HandleFunc("/sessions/players", h.Session.GetSessionPlayers)
 	mux.HandleFunc("GET /sessions/ledger", h.Session.GetLedger)
 	mux.HandleFunc("GET /sessions/events", h.Session.WatchTable)

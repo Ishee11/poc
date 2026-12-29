@@ -12,8 +12,8 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const web = fileURLToPath(new URL("../web/", import.meta.url));
 const id = "1330ca69-a27a-4f48-984e-09cfea725d2b";
-const player = { player_id: "8bb7e35e-0e61-47d9-95cc-22d65b268609", player_name: "Synthetic-Test-Player", in_game:true, buy_in: 50, cash_out: 0 };
-let user = "A", partialOutage = false, recoveringMe = 0, recoveringWrites = 0;
+const player = { player_id: "8bb7e35e-0e61-47d9-95cc-22d65b268609", player_name: "Synthetic-Test-Player", name: "Synthetic-Test-Player", in_game:true, buy_in: 50, cash_out: 0, profit_chips:-50, profit_money:-50 };
+let user = "A", partialOutage = false, recoveringMe = 0, recoveringWrites = 0, unexpectedWrites = 0;
 const newGames = new Set();
 const server = createServer(async (req,res) => {
   const path = new URL(req.url,"http://127.0.0.1").pathname;
@@ -27,9 +27,11 @@ const server = createServer(async (req,res) => {
     assert.equal(req.headers["x-poker-account"],"A"); newGames.add(cmd.client_id);recoveringWrites++;
     return json({session_id:cmd.client_id});
   }
+  if (req.method==="POST" && (path.startsWith("/offline/v1/") || path.startsWith("/sessions/") || path.startsWith("/operations/"))) { unexpectedWrites++; return json({},400); }
   if (path === "/sessions/ledger" && newGames.has(new URL(req.url,"http://127.0.0.1").searchParams.get("session_id")))
     return json({session:{session_id:new URL(req.url,"http://127.0.0.1").searchParams.get("session_id"),
-      status:"active",chip_rate:1,big_blind:2,currency:"RUB",total_buy_in:0,total_cash_out:0,total_chips:0,can_mutate:true},players:[],operations:[]});
+      status:"active",chip_rate:1,big_blind:2,currency:"RUB",total_buy_in:0,total_cash_out:0,total_chips:0,created_at:"2026-01-01T10:00:00Z",can_mutate:true},players:[],operations:[]});
+  if (path === "/fixture-blank") { res.writeHead(200,{"content-type":"text/html"}); return res.end("<!doctype html><title>Fixture</title>"); }
   if (path === "/auth/config") return json({enabled:true,offline_first_version:1});
   if (path === "/auth/me") return user ? json({user:{id:user,role:"user"}}) : json({},401);
   if (path === "/auth/logout") { user = null;return json({}); }
@@ -41,6 +43,8 @@ const server = createServer(async (req,res) => {
     total_buy_in:50,total_cash_out:0,total_chips:50,created_at:"2026-01-01T10:00:00Z",can_mutate:true}) : json({},403);
   if (path === "/sessions/players") return user === "A" ? json([player]) : json({},403);
   if (path === "/sessions/operations") return user === "A" ? json([]) : json({},403);
+  if (path === "/players/unlinked" || path === "/account/players/available") return json({players:[]});
+  if (path === "/admin/accounts") return json({accounts:[],total:0});
   if (path.startsWith("/stats/") || path.startsWith("/players") || path.startsWith("/account/")) return json([]);
   let file = (path === "/" || path === "/profile" || path.startsWith("/session/")) ? "index.html"
     : path.startsWith("/static/") ? path.slice(8) : path.slice(1);
@@ -78,8 +82,8 @@ function cdp(method,params={},sessionId) {
     proc.stdio[3].write(JSON.stringify({id,method,params,sessionId})+'\0');
   });
 }
-async function tab(noDB=false,{browserContextId,lane,path="/session/"+id}={}) {
-  const {targetId} = await cdp("Target.createTarget",{url:"about:blank",browserContextId});
+async function tab(noDB=false,{browserContextId,lane,path="/session/"+id,newWindow=false}={}) {
+  const {targetId} = await cdp("Target.createTarget",{url:"about:blank",browserContextId,...(newWindow?{newWindow:true}:{})});
   const {sessionId} = await cdp("Target.attachToTarget",{targetId,flatten:true});
   await cdp("Runtime.enable",{},sessionId);await cdp("Page.enable",{},sessionId);
   if(lane) {
@@ -115,10 +119,37 @@ try {
   await until(lobby,'Boolean(navigator.serviceWorker?.controller)',"first-install lobby receives an active controller");
   assert.equal(await evalJS(lobby,'performance.getEntriesByType("navigation")[0].type'),"navigate");
   console.log("PASS: clean lobby installs the shell and is controlled without navigating during activation");
-  const unavailable = await tab(true);
-  await until(unavailable,'(async()=>{const s='+state+';return s.authChecked && s.localRuntimeStatus==="unavailable" && s.session?.totalChips===50 && document.body.dataset.screen==="session";})()', "online-only display when IndexedDB is disabled");
-  console.log("PASS: online-only session still opens with IndexedDB disabled");
-  const a = await tab(), b = await tab();
+  // Fresh, independent storage: we can prove no past outbox was ever used.
+  const isolatedContext = await cdp("Target.createBrowserContext");
+  const unavailable = await tab(true, {browserContextId:isolatedContext.browserContextId});
+  await until(unavailable,'(async()=>{const s='+state+';return s.authChecked && s.localRuntimeStatus==="unavailable" && s.session?.totalChips===50 && document.body.dataset.screen==="session";})()', "online-only display when fresh IndexedDB is disabled");
+  console.log("PASS: online-only session still opens with IndexedDB disabled on a proven clean profile");
+  // But the original account has already initialized a durable store.
+  await until(lobby,'(async()=>{const s='+state+';return s.localRuntimeStatus==="available"&&Boolean(localStorage.getItem("poker-local-instance-v1:account:A"));})()', "known storage marker");
+  const deniedUsed = await tab(true);
+  await until(deniedUsed,'(async()=>{const s='+state+';return s.authChecked && s.localRuntimeStatus==="frozen"&&s.storageNeedsRecovery;})()', "previously initialized user with denied IDB freezes");
+  const beforeDeniedWrites=unexpectedWrites;
+  assert.equal(await evalJS(deniedUsed,'(async()=>{const identity=await import("/static/js/offline-identity.js");return identity.gameWritesSupported()||identity.canReplay()})()'),false);
+  await evalJS(deniedUsed,'document.getElementById("start-session-toggle")?.click();document.querySelector("[data-session-rebuy-player]")?.click();');
+  await delay(400);
+  assert.equal(unexpectedWrites,beforeDeniedWrites);
+  console.log("PASS: previously initialized account with inaccessible DB freezes; no direct write");
+  // Completely remove the DB while retaining the localStorage instance
+  // mirror. New DB opening successfully is not evidence that the old queue was empty.
+  const evictionContext=await cdp("Target.createBrowserContext"), eviction=await tab(false,{browserContextId:evictionContext.browserContextId});
+  await until(eviction,'(async()=>{const s='+state+';return s.localRuntimeStatus==="available"&&Boolean(localStorage.getItem("poker-local-instance-v1:account:A"));})()', "instance before eviction");
+  const instance=await evalJS(eviction,'localStorage.getItem("poker-local-instance-v1:account:A")');
+  // Navigate away from the app first, so an in-flight background refresh
+  // cannot reopen its connection during the synthetic eviction.
+  await cdp("Page.navigate",{url:origin+"/fixture-blank"},eviction);
+  await until(eviction,'location.pathname==="/fixture-blank"&&document.readyState==="complete"', "fixture document without app");
+  await evalJS(eviction,`(async()=>{await new Promise((ok,err)=>{const r=indexedDB.deleteDatabase("poker-session-local-v3-"+encodeURIComponent("account:A"));r.onsuccess=ok;r.onerror=()=>err(r.error);});return true;})()`);
+  await cdp("Page.navigate",{url:origin+"/session/"+id},eviction);
+  await until(eviction,'(async()=>{const s='+state+';return s.authChecked&&s.localRuntimeStatus==="frozen"&&s.localStorageLossDetected&&!s.outboxQueueKnown;})()', "evicted DB is not silently adopted");
+  assert.equal(await evalJS(eviction,'localStorage.getItem("poker-local-instance-v1:account:A")'),instance);
+  assert.equal(await evalJS(eviction,'(async()=>{const identity=await import("/static/js/offline-identity.js");return identity.gameWritesSupported()||identity.canReplay()})()'),false);
+  console.log("PASS: deleted DB is distinguished from inaccessible clean storage; adoption requires acknowledgement");
+  const a = await tab(false,{newWindow:true}), b = await tab(false,{newWindow:true});
   for(const t of [a,b]) await until(t,'(async()=>{const s='+state+';return s.session?.id==="'+id+'" && s.localRuntimeStatus==="available" && document.body.dataset.screen==="session";})()', "authenticated session");
   // Exercise an actual cross-tab IDB transaction; the other tab's UI must
   // reflect it without manual refresh, with no server signal.

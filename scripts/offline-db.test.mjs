@@ -320,12 +320,14 @@ test("exposes durable blocked error details for sync diagnostics", async () => {
   const factory = new FakeIndexedDBFactory();
   const database = client(factory, "sync-diagnostics");
   await database.writeProjectedSnapshotWithCommand(snapshot(), command(1));
-  await database.claimNextReplayCommand({
+  const claim = await database.claimNextReplayCommand({
     now: "2026-08-04T03:00:00.000Z",
     leaseTimeoutMs: 30_000,
   });
   await database.blockOutboxCommand({
     requestId: "request-1",
+    expectedDispatchCount: claim.command.dispatch_count,
+    expectedLastAttemptAt: claim.command.last_attempt_at,
     attempts: 1,
     lastAttemptAt: "2026-08-04T03:00:01.000Z",
     errorKind: "domain",
@@ -348,14 +350,30 @@ test("exposes durable blocked error details for sync diagnostics", async () => {
     },
   });
 
-  await database.blockOutboxCommand({
+  // A stale sender is not allowed to turn an existing domain conflict into
+  // a recoverable authentication failure.
+  assert.equal(await database.blockOutboxCommand({
     requestId: "request-1",
+    expectedDispatchCount: claim.command.dispatch_count,
+    expectedLastAttemptAt: claim.command.last_attempt_at,
     attempts: 1,
     lastAttemptAt: "2026-08-04T03:00:02.000Z",
     errorKind: "authorization",
     errorDetails: { status: 401, code: "unauthorized" },
+  }), null);
+  await database.writeProjectedSnapshotWithCommand(snapshot("other"), command(2, {session_id:"other"}));
+  const authClaim = await database.claimNextReplayCommand({ now:"2026-08-04T03:00:03.000Z", leaseTimeoutMs:30_000 });
+  assert.equal(authClaim.command.request_id, "request-2");
+  await database.blockOutboxCommand({
+    requestId: authClaim.command.request_id,
+    expectedDispatchCount: authClaim.command.dispatch_count,
+    expectedLastAttemptAt: authClaim.command.last_attempt_at,
+    attempts:1,lastAttemptAt:"2026-08-04T03:00:04.000Z",errorKind:"authorization",
+    errorDetails:{status:401,code:"unauthorized"},
   });
+  assert.equal((await database.readReplayDiagnostics()).errorKind,"authorization");
   assert.equal(await database.releaseAuthorizationBlockedCommands(), 1);
-  assert.equal(await database.readReplayDiagnostics(), null);
-  assert.equal((await database.listPendingCommands("session-1")).length, 1);
+  assert.equal((await database.readReplayDiagnostics()).errorKind,"domain");
+  assert.equal((await database.listPendingCommands("other")).length, 1);
+  assert.equal((await database.listSessionProjectionCommands("session-1"))[0].status,"conflict");
 });

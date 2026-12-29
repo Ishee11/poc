@@ -1,6 +1,7 @@
+import { gameSettlement,formatMinorMoney } from "../game-settlement.js";
 import { playedStartAt } from "../game-time.js";
 import { accountScope, gameWritesSupported, hasOfflineGrant } from "../offline-identity.js";
-import { readViewCache, writeViewCache } from "../scoped-local-db.js";
+import { readViewCache, readViewCacheEntry, writeViewCache, deleteViewCache, currentScopeUsable } from "../scoped-local-db.js";
 import {
   adminDeletePlayer,
   adminRenamePlayer,
@@ -39,16 +40,15 @@ import {
 export async function loadPlayers(sessionId) {
   if (!sessionId) return;
 
+  const scope=accountScope();
   const res = await getSessionPlayers(sessionId, sessionAccessOptions());
   if (!res.ok) {
     console.error("loadPlayers failed:", res.text);
     return;
   }
 
-  if (state.activeSessionId !== sessionId) return;
-  state.players = (Array.isArray(res.body) ? res.body : []).sort(
-    (a, b) => (Number(b.profit_money) || 0) - (Number(a.profit_money) || 0),
-  );
+  if (state.activeSessionId !== sessionId || scope!==accountScope()) return;
+  state.players=Array.isArray(res.body)?res.body:[];
   renderPlayers();
 }
 
@@ -168,38 +168,43 @@ export function renderPlayersOverview() {
   bindOpenPlayerButtons(wrap);
 }
 
-export async function openPlayersStats({ replace = false } = {}) {
-  const scope = accountScope(), path = window.location.pathname;
-  await loadPlayersStatsPage();
-  if (scope !== accountScope() || path !== window.location.pathname) return;
+function indicateView(id,status,at,retry) {
+  const el=document.getElementById(id);if(!el)return;
+  const key=status==="fresh"?"sync.viewFresh":status==="cached"?"sync.viewCached":status==="loading"?"sync.viewLoading":"sync.viewUnavailable";
+  el.hidden=false;el.replaceChildren(document.createTextNode(t(key,{time:at?new Date(at).toLocaleString():"—"})));
+  if(retry&&(status==="cached"||status==="unavailable")){
+    const button=document.createElement("button");button.type="button";button.className="secondary";button.textContent=t("sync.viewRetry");button.onclick=retry;el.append(" ",button);
+  }
+}
+const unauthorizedRead=result=>[401,403,404].includes(result?.status);
+let statsRequest=0,detailRequest=0;
+export async function openPlayersStats({replace=false,cacheOnly=false}={}){
   setScreen("players-stats");
-  if (replace) {
-    replaceRoute(routeToPlayersStats());
-  } else {
-    pushRoute(routeToPlayersStats());
-  }
+  if(replace)replaceRoute(routeToPlayersStats());else pushRoute(routeToPlayersStats());
+  await loadPlayersStatsPage({cacheOnly});
 }
-
-export async function loadPlayersStatsPage() {
-  const scope = accountScope();
-  const res = await getPlayersStats({ limit: 1000 });
-  if (scope !== accountScope()) return;
-  if (!res.ok) {
-    console.error("loadPlayersStatsPage failed:", res.text);
-    state.playersStatsRows = [];
-    renderPlayersStatsPage();
-    return;
-  }
-
-  state.playersStatsRows = Array.isArray(res.body) ? res.body : [];
-  state.playersStatsRows.sort((a, b) => {
-    const profitDiff = (Number(b.profit_money) || 0) - (Number(a.profit_money) || 0);
-    if (profitDiff !== 0) return profitDiff;
-    return (Number(b.sessions_count) || 0) - (Number(a.sessions_count) || 0);
-  });
+export async function loadPlayersStatsPage({cacheOnly=false}={}){
+  const scope=accountScope(),path=window.location.pathname,generation=++statsRequest,key="players-stats-v1";
+  const cached=readViewCacheEntry(key);
+  const retry=()=>void loadPlayersStatsPage();
+  state.playersStatsRows=Array.isArray(cached?.data)?[...cached.data]:[];
+  state.playersStatsViewStatus=cached?"cached":cacheOnly?"unavailable":"loading";
+  indicateView("players-stats-cache-status",state.playersStatsViewStatus,cached?.at,retry);
   renderPlayersStatsPage();
+  if(cacheOnly||navigator.onLine===false)return;
+  const res=await getPlayersStats({limit:1000});
+  if(scope!==accountScope()||path!==window.location.pathname||generation!==statsRequest)return;
+  if(!res.ok){
+    if(unauthorizedRead(res)){state.playersStatsRows=[];deleteViewCache(key,scope);}
+    state.playersStatsViewStatus=cached&&!unauthorizedRead(res)?"cached":"unavailable";
+    indicateView("players-stats-cache-status",state.playersStatsViewStatus,cached?.at,retry);renderPlayersStatsPage();return;
+  }
+  state.playersStatsRows=Array.isArray(res.body)?res.body:[];
+  state.playersStatsRows.sort((a,b)=>(Number(b.profit_money)||0)-(Number(a.profit_money)||0)||(Number(b.sessions_count)||0)-(Number(a.sessions_count)||0));
+  writeViewCache(key,state.playersStatsRows,scope);
+  state.playersStatsViewStatus="fresh";
+  indicateView("players-stats-cache-status","fresh",Date.now(),retry);renderPlayersStatsPage();
 }
-
 export function renderPlayersStatsPage() {
   const wrap = document.getElementById("players-stats-wrap");
   const summary = document.getElementById("players-stats-summary");
@@ -376,35 +381,32 @@ export function sortOverviewPlayers() {
   });
 }
 
-export async function loadPlayerDetail(
-  playerId,
-  { replace = false, preserveFilters = false } = {},
-) {
-  if (!playerId) return;
-  if (state.selectedPlayerId !== playerId && !preserveFilters) {
-    state.selectedPlayerFilters = { from: "", to: "" };
-  }
-
-  const scope = accountScope(), path = window.location.pathname;
-  const res = await getPlayerStats(playerId, {
-    ...state.selectedPlayerFilters,
-    guestPlayerId: sessionAccessOptions().guestPlayerId,
-  });
-  if (scope !== accountScope() || path !== window.location.pathname) return;
-  if (!res.ok) {
-    console.error("loadPlayerDetail failed:", res.text);
-    return;
-  }
-
-  state.selectedPlayerId = playerId;
-  state.selectedPlayerDetail = res.body || null;
+export async function loadPlayerDetail(playerId,{replace=false,preserveFilters=false,cacheOnly=false}={}){
+  if(!playerId)return;
+  if(state.selectedPlayerId!==playerId&&!preserveFilters)state.selectedPlayerFilters={from:"",to:""};
+  const scope=accountScope(),generation=++detailRequest,filters={...state.selectedPlayerFilters};
+  const key="player-detail:"+JSON.stringify([playerId,filters.from||"",filters.to||""]);
+  const cached=readViewCacheEntry(key);
+  state.selectedPlayerId=playerId;
+  state.selectedPlayerDetail=cached?.data||null;
+  const retry=()=>void loadPlayerDetail(playerId,{replace:true,preserveFilters:true});
+  setScreen("player");if(replace)replaceRoute(routeToPlayer(playerId));else pushRoute(routeToPlayer(playerId));
+  const path=window.location.pathname;
+  state.playerDetailViewStatus=cached?"cached":cacheOnly?"unavailable":"loading";
+  indicateView("player-detail-cache-status",state.playerDetailViewStatus,cached?.at,retry);
   renderPlayerDetail();
-  setScreen("player");
-  if (replace) {
-    replaceRoute(routeToPlayer(playerId));
-  } else {
-    pushRoute(routeToPlayer(playerId));
+  if(cacheOnly||navigator.onLine===false)return;
+  const res=await getPlayerStats(playerId,{...filters,guestPlayerId:sessionAccessOptions().guestPlayerId});
+  if(scope!==accountScope()||path!==window.location.pathname||generation!==detailRequest)return;
+  if(!res.ok){
+    if(unauthorizedRead(res)){state.selectedPlayerDetail=null;deleteViewCache(key,scope);}
+    state.playerDetailViewStatus=cached&&!unauthorizedRead(res)?"cached":"unavailable";
+    indicateView("player-detail-cache-status",state.playerDetailViewStatus,cached?.at,retry);renderPlayerDetail();return;
   }
+  state.selectedPlayerDetail=res.body||null;
+  writeViewCache(key,state.selectedPlayerDetail,scope);
+  state.playerDetailViewStatus="fresh";
+  indicateView("player-detail-cache-status","fresh",Date.now(),retry);renderPlayerDetail();
 }
 
 const sessionPlayerLists = new WeakMap();
@@ -413,7 +415,7 @@ function sessionPlayerList(wrap) {
   let list = sessionPlayerLists.get(wrap);
   if (list) return list;
 
-  list = { sessionId: null, rows: new Map(), pointers: new Set(), animations: new Map(), dirtyOrder: false };
+  list = { sessionId: null,scope:null, order:[], rows: new Map(), pointers: new Set(), animations: new Map(), dirtyOrder: false };
   sessionPlayerLists.set(wrap, list);
   bindOpenPlayerButtons(wrap);
 
@@ -450,10 +452,10 @@ function createSessionPlayerRow(id) {
   row.setAttribute("role", "button");
   row.innerHTML = `
     <div class="row-main">
-      <div class="row-title player-name-line"><span data-player-name></span><span data-player-rank hidden></span></div>
+      <div class="row-title player-name-line"><span data-player-name></span><span data-player-rank hidden></span><span data-player-status></span></div>
       <div class="inline-stats">
         <span data-player-buy-in></span><span data-player-cash-out></span>
-        <span data-player-profit></span><span data-player-status></span>
+        <span data-player-profit></span><span data-player-pending hidden></span>
       </div>
     </div>
     <button type="button" class="rebuy-action row-action" hidden></button>
@@ -470,6 +472,7 @@ function createSessionPlayerRow(id) {
     paid: row.querySelector("[data-player-cash-out]"),
     profit: row.querySelector("[data-player-profit]"),
     status: row.querySelector("[data-player-status]"),
+    pending:row.querySelector("[data-player-pending]"),
   };
 }
 
@@ -477,8 +480,8 @@ function updateText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
-function updateSessionPlayerRow(view, player, actionMode) {
-  const profit = Number(player.profit_money) || 0;
+function updateSessionPlayerRow(view, player, actionMode, settlement, pendingCount) {
+  const profit = settlement.balances.get(playerId(player));
   view.row.className = `player-row clickable-row ${player.in_game ? "is-in-game" : "is-settled"}`;
   updateText(view.name, getPlayerName(player));
   const rankMarkup = renderPlayerRankBadge(player.rank);
@@ -489,14 +492,19 @@ function updateSessionPlayerRow(view, player, actionMode) {
   }
   updateText(view.buyIn, `${t("common.buyIn")}: ${formatNumber(player.buy_in)}`);
   updateText(view.paid, `${t("common.cashOut")}: ${formatNumber(player.cash_out)}`);
-  updateText(view.profit, `${t("common.profit")}: ${formatMoney(profit, state.session?.currency)}`);
+  view.profit.hidden = !Number.isSafeInteger(profit);
+  updateText(view.profit, Number.isSafeInteger(profit)?`${t("common.profit")}: ${formatMinorMoney(profit, state.session?.currency)}`:"");
   view.profit.className = profit >= 0 ? "profit-positive" : "profit-negative";
+  view.pending.hidden=!pendingCount;
+  updateText(view.pending,pendingCount?t("sync.playerPending",{count:pendingCount}):"");
   updateText(view.status, t(player.in_game ? "common.inGame" : "common.settled"));
   view.status.className = `player-status ${player.in_game ? "in-game" : "settled"}`;
   view.rebuy.hidden = actionMode !== "rebuy";
   view.cashOut.hidden = actionMode !== "cash-out" || !player.in_game || Number(state.session.totalChips) <= 0;
   updateText(view.rebuy, t("session.buyIn"));
   updateText(view.cashOut, t("session.cashOut"));
+  view.rebuy.setAttribute("aria-label",t("session.playerActionLabel",{name:getPlayerName(player),action:t("session.buyIn")}));
+  view.cashOut.setAttribute("aria-label",t("session.playerActionLabel",{name:getPlayerName(player),action:t("session.cashOut")}));
 }
 
 export function renderPlayers() {
@@ -504,11 +512,11 @@ export function renderPlayers() {
   if (!wrap) return;
   const list = sessionPlayerList(wrap);
 
-  if (list.sessionId !== state.activeSessionId) {
+  if (list.sessionId !== state.activeSessionId || list.scope!==accountScope()) {
     for (const animation of list.animations.values()) animation.cancel();
     list.animations.clear();
     list.rows.clear();
-    list.sessionId = state.activeSessionId;
+    list.sessionId = state.activeSessionId;list.scope=accountScope();list.order=[];
     list.dirtyOrder = false;
     wrap.replaceChildren();
   }
@@ -516,7 +524,13 @@ export function renderPlayers() {
   const actionMode = state.session?.status === "active" && canMutateCurrentSession()
     ? state.sessionPlayerActionMode || "rebuy"
     : null;
-  const players = state.players.filter((player) => playerId(player));
+  const roster = state.players.filter(player=>playerId(player)),byId=new Map(roster.map(p=>[playerId(p),p]));
+  list.order=list.order.filter(id=>byId.has(id));
+  for(const player of roster)if(!list.order.includes(playerId(player)))list.order.push(playerId(player));
+  const players=list.order.map(id=>byId.get(id));
+  const currentQueue=state.outboxQueueKnown?(state.outboxSessionStatuses.find(row=>row.sessionId===state.activeSessionId)||{pendingCount:0,blockedCount:0}):null;
+  const settlement=gameSettlement({session:state.session,players,queue:currentQueue,fresh:state.sessionDataSource==="server"&&state.sessionRefreshStatus==="fresh"});
+  const playerPending=new Map();for(const op of state.operations)if(op.sync_status==="pending")playerPending.set(op.player_id,(playerPending.get(op.player_id)||0)+1);
   const desiredIds = players.map(playerId);
   const desiredSet = new Set(desiredIds);
   const currentIds = Array.from(wrap.children, (row) => row.dataset.openPlayer).filter(Boolean);
@@ -526,7 +540,7 @@ export function renderPlayers() {
   for (const player of players) {
     const id = playerId(player);
     if (!list.rows.has(id)) list.rows.set(id, createSessionPlayerRow(id));
-    updateSessionPlayerRow(list.rows.get(id), player, actionMode);
+    updateSessionPlayerRow(list.rows.get(id),player,actionMode,settlement,playerPending.get(id)||0);
   }
   if (!orderChanged) {
     list.dirtyOrder = false;
@@ -599,7 +613,7 @@ export function renderPlayers() {
 
 function canMutateCurrentSession() {
 	if (!state.authUiEnabled) return true;
-	return Boolean(gameWritesSupported() && state.authUser && (state.authChecked || hasOfflineGrant()) && state.session?.canMutate);
+	return Boolean(!state.outboxSessionStatuses?.find(row=>row.sessionId===state.activeSessionId)?.frozen && gameWritesSupported() && state.authUser && (state.authChecked || hasOfflineGrant()) && state.session?.canMutate);
 }
 
 export function renderPlayerDetail() {

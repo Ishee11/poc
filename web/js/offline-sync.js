@@ -166,9 +166,10 @@ export function createOutboxReplay({
   }
 
   async function publishStatus(status) {
-    const [counts, diagnostics] = await Promise.all([
+    const [counts, diagnostics, sessionStatuses] = await Promise.all([
       store.countPendingAndBlockedCommands(),
       store.readReplayDiagnostics?.() || null,
+      store.listOutboxSessionStatuses?.() || [],
     ]);
     onStatus({
       status,
@@ -176,13 +177,14 @@ export function createOutboxReplay({
       blockedCount: counts.blocked,
       lastSuccessfulReplayAt,
       errorDetails: diagnostics?.errorDetails || null,
+      sessionStatuses,
     });
   }
 
   function scheduleRetry(nextAttemptAt) {
     clearRetryTimer();
     if (disposed || !isActive() || !Number.isFinite(nextAttemptAt)) return;
-    const delay = Math.max(0, nextAttemptAt - timestampMilliseconds(now()));
+    const delay = Math.max(1, nextAttemptAt - timestampMilliseconds(now()));
     retryTimer = setTimeoutImpl(() => {
       retryTimer = null;
       void requestReplay();
@@ -198,42 +200,54 @@ export function createOutboxReplay({
       random,
     });
     const nextAttemptAt = timestampMilliseconds(attemptedAt) + delay;
-    await store.retryOutboxCommand({
+    const updated = await store.retryOutboxCommand({
       requestId: command.request_id,
+      expectedDispatchCount: command.dispatch_count,
+      expectedLastAttemptAt: command.last_attempt_at,
       attempts,
       lastAttemptAt: attemptedAt,
       nextAttemptAt: new Date(nextAttemptAt).toISOString(),
       errorKind,
       errorDetails: serverErrorDetails(result),
     });
-    await publishStatus(REPLAY_STATUSES.WAITING);
-    scheduleRetry(nextAttemptAt);
+    // A newer tab may have claimed or even reconciled the request. An old
+    // failure must not change its lease or publish an invented block.
+    if (updated !== null && updated !== false) await publishStatus(REPLAY_STATUSES.WAITING);
   }
 
   async function blockCommand(command, result, action, errorKind = result?.errorKind) {
-    await store.blockOutboxCommand({
+    const updated = await store.blockOutboxCommand({
       requestId: command.request_id,
+      expectedDispatchCount: command.dispatch_count,
+      expectedLastAttemptAt: command.last_attempt_at,
       attempts: command.attempts + 1,
       lastAttemptAt: timestampISO(now()),
       errorKind,
       errorDetails: serverErrorDetails(result),
       conflict: action === RETRY_ACTIONS.BLOCK_DOMAIN,
     });
+    if (updated === null || updated === false) return false;
     await publishStatus(
       action === RETRY_ACTIONS.BLOCK_AUTHORIZATION
         ? REPLAY_STATUSES.AUTHORIZATION_BLOCKED
         : REPLAY_STATUSES.DOMAIN_BLOCKED,
     );
+    return true;
   }
 
   async function runReplayLoop(allowEarlyRetry) {
     clearRetryTimer();
+    // One bad session must not stall independent games. Retry failures also
+    // yield to other sessions; the store computes the nearest wake across all
+    // eligible heads. Exclusions prevent tight looping with allowEarlyRetry.
+    const excluded = new Set();
     while (!disposed) {
       if (!isActive()) return;
       const claim = await store.claimNextReplayCommand({
         now: timestampISO(now()),
         leaseTimeoutMs,
         allowEarlyRetry,
+        excludedRequestIds: [...excluded],
       });
       if (!claim.command) {
         if (claim.blockedErrorKind === ERROR_KINDS.AUTHORIZATION) {
@@ -261,7 +275,8 @@ export function createOutboxReplay({
           RETRY_ACTIONS.BLOCK_DOMAIN,
           ERROR_KINDS.DOMAIN,
         );
-        return;
+        excluded.add(command.request_id);
+        continue;
       }
 
       let result;
@@ -276,14 +291,20 @@ export function createOutboxReplay({
           text: String(error),
         };
       }
-      const action = retryPolicy(result.errorKind, result.status);
+      // HTTP 403 is an authenticated but forbidden table action, unlike
+      // account-wide 401. Keep older/custom transports safe too.
+      const action = result.status === 403 ? RETRY_ACTIONS.BLOCK_DOMAIN : retryPolicy(result.errorKind, result.status);
       if (action === RETRY_ACTIONS.RETRY) {
         await retryCommand(command, result);
-        return;
+        excluded.add(command.request_id);
+        continue;
       }
       if (action !== RETRY_ACTIONS.ACCEPTED) {
-        await blockCommand(command, result, action);
-        return;
+        const blocked = await blockCommand(command, result, action,
+          action === RETRY_ACTIONS.BLOCK_DOMAIN ? ERROR_KINDS.DOMAIN : ERROR_KINDS.AUTHORIZATION);
+        if (blocked && action === RETRY_ACTIONS.BLOCK_AUTHORIZATION) return;
+        excluded.add(command.request_id);
+        continue;
       }
 
       try {
@@ -295,7 +316,8 @@ export function createOutboxReplay({
           { status: 0, body: { code: "reconciliation_failed", message: error.message } },
           ERROR_KINDS.INVALID_RESPONSE,
         );
-        return;
+        excluded.add(command.request_id);
+        continue;
       }
       lastSuccessfulReplayAt = timestampISO(now());
     }

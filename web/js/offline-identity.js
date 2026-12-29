@@ -44,10 +44,12 @@ export function restoreOfflineIdentity() {
 }
 
 export function canReplay() {
+  if (state.localRuntimeStatus === "frozen") return false;
   return state.authUiEnabled && state.authChecked && state.replayIdentityVerified && state.serverOfflineVersion === 1 && canQueueOffline();
 }
 
 export function canQueueOffline() {
+  if (state.localRuntimeStatus === "frozen") return false;
   const grant = readOfflineGrant();
   return Boolean(state.authUiEnabled && state.authUser && grant?.id === state.authUser.id &&
     grant.version === 1 && state.serverOfflineVersion !== 0);
@@ -55,6 +57,7 @@ export function canQueueOffline() {
 
 // A rollback pauses mutation rather than silently bypassing an unknown outbox.
 export function gameWritesSupported() {
+  if (state.localRuntimeStatus === "frozen") return false;
   if (!state.localFirstSessionWritesEnabled || !state.authUiEnabled) return true;
   if (state.serverOfflineVersion === 0) return false;
   return canQueueOffline() || (state.authChecked && state.serverOfflineVersion === 1 && state.sessionDataSource !== "cache");
