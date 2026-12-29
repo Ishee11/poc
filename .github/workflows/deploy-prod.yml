@@ -19,10 +19,37 @@ jobs:
     uses: ./.github/workflows/poker-release-gate.yml
     with:
       phase: prod
+
+  # Environment-scoped secrets are resolved directly by this job. Do not
+  # move them to repository scope or forward them via a reusable workflow.
   apply:
     needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions: { contents: read }
-    uses: ./.github/workflows/poker-release-apply.yml
-    with:
-      phase: prod
-      tree: ${{ needs.gate.outputs.tree }}
+    environment: poker-prod
+    steps:
+      - name: Invoke pre-installed, restricted deployment handler
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ needs.gate.outputs.tree }}
+          HOST: ${{ vars.POKER_CD_HOST }}
+          KNOWN_HOSTS: ${{ secrets.POKER_CD_KNOWN_HOSTS }}
+          DEPLOY_KEY: ${{ secrets.POKER_CD_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = Ishee11/poc
+          test "$GITHUB_REF" = refs/heads/master
+          [[ $TREE =~ ^[0-9a-f]{40}$ && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
+          [[ $HOST =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo '::error::Missing or invalid POKER_CD_HOST environment variable'; exit 1; }
+          test -n "$KNOWN_HOSTS" || { echo '::error::Missing POKER_CD_KNOWN_HOSTS environment secret'; exit 1; }
+          test -n "$DEPLOY_KEY" || { echo '::error::Missing POKER_CD_SSH_KEY environment secret'; exit 1; }
+          umask 077; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT
+          printf '%s\n' "$KNOWN_HOSTS" > "$d/known"; printf '%s\n' "$DEPLOY_KEY" > "$d/key"
+          unset KNOWN_HOSTS DEPLOY_KEY
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)" = "$GITHUB_SHA"
+          unset GH_TOKEN
+          ssh -T -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+            -o ForwardAgent=no -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlias=poker-deployment \
+            -o UserKnownHostsFile="$d/known" -i "$d/key" "root@$HOST" "promote $GITHUB_SHA $TREE"
