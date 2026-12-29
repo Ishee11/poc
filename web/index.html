@@ -1278,49 +1278,52 @@
                             <div id="stat-total-chips">-</div>
                         </div>
 
-                        <div class="stats session-totals-stats">
-                            <div class="stat">
-                                <div
-                                    class="stat-label"
-                                    data-i18n="session.totalBuyIn"
-                                >
-                                    Total Buy In
+                        <details id="session-table-info" class="session-table-info" open>
+                            <summary data-i18n="session.tableParameters">Table settings and totals</summary>
+                            <div class="stats session-totals-stats">
+                                <div class="stat">
+                                    <div
+                                        class="stat-label"
+                                        data-i18n="session.totalBuyIn"
+                                    >
+                                        Total Buy In
+                                    </div>
+                                    <div id="stat-buy-in">-</div>
                                 </div>
-                                <div id="stat-buy-in">-</div>
+
+                                <div class="stat">
+                                    <div
+                                        class="stat-label"
+                                        data-i18n="session.totalCashOut"
+                                    >
+                                        Total Cash Out
+                                    </div>
+                                    <div id="stat-cash-out">-</div>
+                                </div>
                             </div>
 
-                            <div class="stat">
-                                <div
-                                    class="stat-label"
-                                    data-i18n="session.totalCashOut"
-                                >
-                                    Total Cash Out
+                            <div class="stats session-config-stats">
+                                <div class="stat" id="stat-chip-rate-card">
+                                    <div
+                                        class="stat-label"
+                                        data-i18n="session.chipRate"
+                                    >
+                                        Chip Rate
+                                    </div>
+                                    <div id="stat-chip-rate">-</div>
                                 </div>
-                                <div id="stat-cash-out">-</div>
-                            </div>
-                        </div>
 
-                        <div class="stats session-config-stats">
-                            <div class="stat" id="stat-chip-rate-card">
-                                <div
-                                    class="stat-label"
-                                    data-i18n="session.chipRate"
-                                >
-                                    Chip Rate
+                                <div class="stat" id="stat-big-blind-card">
+                                    <div
+                                        class="stat-label"
+                                        data-i18n="session.bigBlind"
+                                    >
+                                        Big Blind
+                                    </div>
+                                    <div id="stat-big-blind">-</div>
                                 </div>
-                                <div id="stat-chip-rate">-</div>
                             </div>
-
-                            <div class="stat" id="stat-big-blind-card">
-                                <div
-                                    class="stat-label"
-                                    data-i18n="session.bigBlind"
-                                >
-                                    Big Blind
-                                </div>
-                                <div id="stat-big-blind">-</div>
-                            </div>
-                        </div>
+                        </details>
 
 
 						<div id="session-read-only-hint" class="session-read-only-hint" hidden data-i18n="session.readOnly">
@@ -1345,54 +1348,34 @@
                     </div>
 
                     <div class="session-quick-actions">
-                    <div
-                        class="session-action-switch"
-                        role="group"
-                        aria-label="Player action mode" data-i18n-aria-label="session.actionMode"
-                    >
-                        <button
-                            type="button"
-                            id="session-action-mode-rebuy"
-                            data-session-action-mode="rebuy"
-                        >
-                            <span class="mode-check" aria-hidden="true">✓</span>
-                            <span data-i18n="session.buyIn">Rebuy</span>
-                        </button>
-                        <button
-                            type="button"
-                            id="session-action-mode-cash-out"
-                            data-session-action-mode="cash-out"
-                        >
-                            <span class="mode-check" aria-hidden="true">✓</span>
-                            <span data-i18n="session.cashOut">Cash-out</span>
-                        </button>
-                    </div>
-
-                    <div class="session-active-roster-heading" role="heading" aria-level="2"><span data-i18n="session.players">Players</span><small id="active-roster-count"></small></div>
-                    <div class="actions" id="session-player-actions">
-                        <button
-                            type="button"
-                            id="session-add-player-btn"
-                            class="session-add-player-btn"
-                        >
-                            <img
-                                class="lobby-start-icon"
-                                src="/static/svg/05-plus-circle-gold.svg"
-                                alt=""
-                                aria-hidden="true"
-                            />
-                            <span>
-                                <strong data-i18n="session.addPlayerShort"
-                                    >Add / create player</strong
-                                >
-                            </span>
-                        </button>
-                    </div>
+                        <!-- Keep legacy hook IDs for transition and diagnostics.
+                             Player actions are now explicit on each row. -->
+                        <div class="session-action-switch" role="group" hidden
+                            aria-label="Player action mode" data-i18n-aria-label="session.actionMode">
+                            <button type="button" id="session-action-mode-rebuy" data-session-action-mode="rebuy">
+                                <span class="mode-check" aria-hidden="true">✓</span>
+                                <span data-i18n="session.buyIn">Rebuy</span>
+                            </button>
+                            <button type="button" id="session-action-mode-cash-out" data-session-action-mode="cash-out">
+                                <span class="mode-check" aria-hidden="true">✓</span>
+                                <span data-i18n="session.cashOut">Cash-out</span>
+                            </button>
+                        </div>
+                        <div class="session-active-roster-heading" role="heading" aria-level="2">
+                            <span data-i18n="session.players">Players</span>
+                            <small id="active-roster-count"></small>
+                        </div>
+                        <button type="button" class="secondary session-buy-in-default-btn"
+                            id="session-buy-in-default-btn" hidden>Set buy-in amount</button>
+                        <div class="actions" id="session-player-actions">
+                            <button type="button" id="session-add-player-btn" class="session-add-player-btn"
+                                data-i18n-aria-label="session.addPlayerShort">
+                                <span class="session-add-symbol" aria-hidden="true">+</span>
+                                <span data-i18n="session.addToTableShort">Add</span>
+                            </button>
+                        </div>
                         <details id="session-actions-more" class="session-actions-more" hidden>
                             <summary data-i18n-aria-label="session.moreActions" aria-label="More actions">···</summary>
-                            <div class="session-actions-popup">
-                                <button type="button" id="session-undo-last-btn" class="secondary session-undo-last-btn" hidden data-i18n="session.undoLast">Undo last</button>
-                            </div>
                         </details>
                     </div>
 
@@ -1407,6 +1390,14 @@
                         </div>
                         <div id="players-wrap"></div>
                     </details>
+                    <section id="session-last-record" class="session-last-record" hidden>
+                        <div class="session-last-record-copy">
+                            <h3 data-i18n="session.lastRecord">Latest entry</h3>
+                            <p id="session-last-record-text" role="status" aria-live="polite">No entries yet</p>
+                        </div>
+                        <button type="button" id="session-undo-last-btn" class="secondary session-undo-last-btn" hidden
+                            data-i18n="session.undoRecord">Undo</button>
+                    </section>
                     <button id="session-conflict-retry" type="button" class="secondary" data-sync-action="retry" data-i18n="sync.retry" hidden>Retry synchronization</button>
                     <div id="session-finished-preview" aria-label="Game calculation" data-i18n-aria-label="settlement.title" hidden></div>
                     <details class="panel panel-disclosure" id="session-historical-transfers" hidden>
@@ -1445,11 +1436,11 @@
                     >
                         <button
                             type="button"
-class="results-close-bill-btn"
-                             id="finish-session-btn"
-                            data-i18n="session.finish"
+                            class="results-close-bill-btn session-finish-review-btn"
+                            id="finish-session-btn"
+                            data-i18n="session.finishReview"
                         >
-                            Finish Session
+                            Review and finish…
                         </button>
                         <div
                             id="finish-session-hint"
@@ -1463,7 +1454,7 @@ class="results-close-bill-btn"
                         id="operations-panel"
                     >
                         <summary class="panel-title-row">
-                            <h3 data-i18n="session.latestOperations">Recent Operations</h3>
+                            <h3 data-i18n="session.journal">Game log</h3>
                             <span class="summary-count">
                                 <span id="session-operations-count">0</span>
                             </span>
