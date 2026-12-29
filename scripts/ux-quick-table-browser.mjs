@@ -77,13 +77,13 @@ const server=createServer(async(req,res)=>{
         const p=rows().find(p=>p.player_id===body.player_id);
         if(!p||!Number.isSafeInteger(body.chips)||body.chips<=0) return json({error:"invalid_chips"},400);
         if(type==="cash_out"&&(!p.in_game||body.chips>session().total_chips)) return json({error:"cash_out_exceeds_balance"},409);
-        operation=insert(type,p.player_id,body.chips,{...(body.occurred_at?{occurred_at:body.occurred_at}:{}),request_id:body.request_id});
+        operation=insert(type,p.player_id,body.chips,{...(body.occurred_at?{occurred_at:body.occurred_at}:{})});
         ack=newReceipt(body,operation);
       }else if(path.endsWith("/operations/reverse")){
         const target=ops.find(o=>o.id===body.target_operation_id);
         if(!target||target.type==="reversal"||ops.some(o=>o.reference_id===target.id)) return json({error:"operation_already_reversed"},409);
         operation=insert("reversal",target.player_id,target.chips,{reference_id:target.id,
-          ...(body.occurred_at?{occurred_at:body.occurred_at}:{}),request_id:body.request_id});
+          ...(body.occurred_at?{occurred_at:body.occurred_at}:{})});
         ack=newReceipt(body,operation,{
           target_operation_id:target.id,
           reversed_operation:{operation_id:target.id,session_id:id,player_id:target.player_id,type:target.type,chips:target.chips},
@@ -326,6 +326,9 @@ try {
   assert.equal(await evalJS(device,'document.querySelector("#modal-root").hidden'),true);
   await waitVisible(device,"#session-last-record");
   const own=committed[0].ack.operation_id;
+  // Real OperationDTO ledger rows omit request_id: only the mutation receipt
+  // has it. Do not accidentally let the fixture mask a lost receipt mapping.
+  assert.equal(ops.find(o=>o.id===own).request_id,undefined);
 
   // A different device's later record cannot change the user-facing undo
   // target. Simulate only server ledger state, then exercise the actual UI.
